@@ -10,7 +10,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"/>
 
-    <!-- Top-right: calibration info chip -->
+    <!-- Top-right: calibration quality chip -->
     <TextView
         android:id="@+id/tvCalibInfo"
         android:layout_width="wrap_content"
@@ -20,11 +20,11 @@
         android:paddingHorizontal="10dp"
         android:paddingVertical="4dp"
         android:background="#AA1E1E2E"
-        android:text="calibrating..."
+        android:text="loading…"
         android:textColor="#AAAACC"
         android:textSize="11sp"/>
 
-    <!-- Bottom overlay: coords + improve button -->
+    <!-- Bottom overlay -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -33,18 +33,19 @@
         android:background="#CC000000"
         android:padding="12dp">
 
-        <!-- Coordinates row -->
+        <!-- Coords row -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:layout_marginBottom="8dp">
 
             <TextView
                 android:id="@+id/tvCoords"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Waiting for GPS..."
+                android:text="Waiting for GPS…"
                 android:textColor="#FFFFFF"
                 android:textSize="12sp"
                 android:fontFamily="monospace"/>
@@ -59,17 +60,36 @@
                 android:fontFamily="monospace"/>
         </LinearLayout>
 
-        <!-- Improve accuracy button -->
-        <Button
-            android:id="@+id/btnAddPoint"
+        <!-- Buttons row -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="44dp"
-            android:layout_marginTop="8dp"
-            android:text="＋  Add Calibration Point  (improve accuracy)"
-            android:textSize="13sp"
-            android:backgroundTint="#2E7D32"
-            android:textColor="#FFFFFF"/>
+            android:orientation="horizontal">
 
+            <!-- Add calibration point -->
+            <Button
+                android:id="@+id/btnAddPoint"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:layout_marginEnd="6dp"
+                android:text="＋ Calibrate"
+                android:textSize="12sp"
+                android:backgroundTint="#1565C0"
+                android:textColor="#FFFFFF"/>
+
+            <!-- Record track toggle -->
+            <Button
+                android:id="@+id/btnRecord"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="2"
+                android:text="⏺  Start Recording Track"
+                android:textSize="12sp"
+                android:backgroundTint="#2E7D32"
+                android:textColor="#FFFFFF"/>
+
+        </LinearLayout>
     </LinearLayout>
 
 </FrameLayout>
