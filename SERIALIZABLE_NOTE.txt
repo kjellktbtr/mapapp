@@ -1,0 +1,5 @@
+// Note: CalibrationPoint is already in GeoTransform.kt
+// This file just adds the Serializable marker so it can be passed in Intents.
+// The actual change needed is to add ": Serializable" to the data class.
+// See GeoTransform.kt — update the line to:
+//   data class CalibrationPoint(...) : java.io.Serializable

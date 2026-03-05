@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:gravity="center"
+    android:padding="32dp"
+    android:background="#1A1A2E">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="📍 Physical Map GPS"
+        android:textSize="28sp"
+        android:textStyle="bold"
+        android:textColor="#FFFFFF"
+        android:layout_marginBottom="8dp"/>
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Photograph any paper map, calibrate with GPS,\nthen navigate with a live position dot."
+        android:textSize="14sp"
+        android:textColor="#AAAACC"
+        android:gravity="center"
+        android:lineSpacingExtra="3dp"
+        android:layout_marginBottom="48dp"/>
+
+    <!-- Take a new photo -->
+    <Button
+        android:id="@+id/btnCamera"
+        android:layout_width="260dp"
+        android:layout_height="52dp"
+        android:text="📷  Take Photo of Map"
+        android:textSize="15sp"
+        android:backgroundTint="#2979FF"
+        android:textColor="#FFFFFF"
+        android:layout_marginBottom="14dp"/>
+
+    <!-- Pick from gallery -->
+    <Button
+        android:id="@+id/btnGallery"
+        android:layout_width="260dp"
+        android:layout_height="52dp"
+        android:text="🖼️  Choose from Gallery"
+        android:textSize="15sp"
+        android:backgroundTint="#5E35B1"
+        android:textColor="#FFFFFF"
+        android:layout_marginBottom="14dp"/>
+
+    <!-- Resume saved session -->
+    <Button
+        android:id="@+id/btnLoadSession"
+        android:layout_width="260dp"
+        android:layout_height="52dp"
+        android:text="📂  Load Saved Map"
+        android:textSize="15sp"
+        android:backgroundTint="#00695C"
+        android:textColor="#FFFFFF"/>
+
+</LinearLayout>

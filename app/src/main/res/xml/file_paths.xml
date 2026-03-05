@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Tells FileProvider which folders it's allowed to share.
+    "external-cache-path" = app's private cache folder on external storage.
+    We save the camera photo here temporarily.
+-->
+<paths>
+    <external-cache-path name="my_images" path="." />
+</paths>
