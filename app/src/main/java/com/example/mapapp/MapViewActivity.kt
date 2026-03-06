@@ -1,6 +1,7 @@
 package com.example.mapapp
 
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.os.Looper
@@ -10,15 +11,6 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.gms.location.*
 
-/**
- * Live map screen.
- *
- * Loads a MapSession, shows the calibrated map with a live GPS dot,
- * draws all saved tracks, and lets the user record a new track.
- *
- * Crash fix: if the session has fewer than 2 calibration points we redirect
- * back to CalibrationActivity instead of crashing in buildTransform().
- */
 class MapViewActivity : AppCompatActivity() {
 
     companion object {
@@ -31,24 +23,30 @@ class MapViewActivity : AppCompatActivity() {
     private lateinit var tvCalibInfo: TextView
     private lateinit var btnAddPoint: Button
     private lateinit var btnRecord:   Button
+    private lateinit var btnWalk:     Button
 
     private lateinit var fusedClient: FusedLocationProviderClient
     private lateinit var session:     MapSession
 
-    // ── Track recording state ─────────────────────────────────────────────────
-    private var isRecording = false
-    private val currentTrack = mutableListOf<TrackPoint>()
+    // ── Track recording ───────────────────────────────────────────────────────
+    private var isRecording   = false
+    private val currentTrack  = mutableListOf<TrackPoint>()
+
+    // ── Walk mode ─────────────────────────────────────────────────────────────
+    private var isWalkMode = false
 
     // ── GPS ───────────────────────────────────────────────────────────────────
     private val locationRequest = LocationRequest.Builder(
-        Priority.PRIORITY_HIGH_ACCURACY, 2000
-    ).setMinUpdateIntervalMillis(1000).build()
+        Priority.PRIORITY_HIGH_ACCURACY, 1500
+    ).setMinUpdateIntervalMillis(750).build()
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
             val loc = result.lastLocation ?: return
 
-            mapView.updateGpsPosition(loc.latitude, loc.longitude)
+            // Pass bearing to the view (NaN when speed too low to determine direction)
+            val bearing = if (loc.hasSpeed() && loc.speed > 0.5f) loc.bearing else Float.NaN
+            mapView.updateGpsPosition(loc.latitude, loc.longitude, bearing)
 
             tvCoords.text   = "%.6f°N   %.6f°E".format(loc.latitude, loc.longitude)
             tvAccuracy.text = "±%.0f m".format(loc.accuracy)
@@ -72,13 +70,13 @@ class MapViewActivity : AppCompatActivity() {
         tvCalibInfo  = findViewById(R.id.tvCalibInfo)
         btnAddPoint  = findViewById(R.id.btnAddPoint)
         btnRecord    = findViewById(R.id.btnRecord)
+        btnWalk      = findViewById(R.id.btnWalk)
 
         val sessionId = intent.getStringExtra(EXTRA_SESSION_ID) ?: run {
             Toast.makeText(this, "No session ID", Toast.LENGTH_LONG).show()
             finish(); return
         }
-
-        if (!loadSession(sessionId)) return   // loadSession handles finish() on error
+        if (!loadSession(sessionId)) return
 
         btnAddPoint.setOnClickListener {
             startActivity(Intent(this, CalibrationActivity::class.java).apply {
@@ -87,6 +85,7 @@ class MapViewActivity : AppCompatActivity() {
         }
 
         btnRecord.setOnClickListener { toggleRecording() }
+        btnWalk.setOnClickListener   { toggleWalkMode()  }
 
         fusedClient = LocationServices.getFusedLocationProviderClient(this)
         startGps()
@@ -94,14 +93,12 @@ class MapViewActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Reload in case calibration points were added/removed
         val id = intent.getStringExtra(EXTRA_SESSION_ID) ?: return
         loadSession(id)
     }
 
     override fun onPause() {
         super.onPause()
-        // Auto-save the current track so it isn't lost if the user leaves the app
         if (isRecording) saveCurrentTrack()
     }
 
@@ -110,12 +107,8 @@ class MapViewActivity : AppCompatActivity() {
         fusedClient.removeLocationUpdates(locationCallback)
     }
 
-    // ── Session loading ───────────────────────────────────────────────────────
+    // ── Session ───────────────────────────────────────────────────────────────
 
-    /**
-     * Loads the session and sets up the map view.
-     * Returns false if something went wrong (caller should return).
-     */
     private fun loadSession(id: String): Boolean {
         val loaded = SessionRepository.load(this, id) ?: run {
             Toast.makeText(this, "Map session not found", Toast.LENGTH_LONG).show()
@@ -123,11 +116,8 @@ class MapViewActivity : AppCompatActivity() {
         }
         session = loaded
 
-        // ── CRASH FIX: guard against < 2 calibration points ─────────────────
         if (!session.isCalibrated()) {
-            Toast.makeText(this,
-                "Not enough calibration points yet — please add at least 2.",
-                Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Add at least 2 calibration points first.", Toast.LENGTH_LONG).show()
             startActivity(Intent(this, CalibrationActivity::class.java).apply {
                 putExtra(CalibrationActivity.EXTRA_SESSION_ID, session.id)
             })
@@ -142,43 +132,54 @@ class MapViewActivity : AppCompatActivity() {
         val transform = session.buildTransform()
         mapView.setMap(bitmap, transform)
         mapView.setSavedTracks(session.tracks)
-        // If we were already recording, keep the live track visible
         if (isRecording) mapView.setLiveTrack(currentTrack.toList())
 
-        val n        = session.calibrationPoints.size
-        val residual = transform.residualMeters
-        tvCalibInfo.text = if (n == 2) "$n pts" else "$n pts · ±%.1f m".format(residual)
+        val n = session.calibrationPoints.size
+        tvCalibInfo.text = if (n == 2) "$n pts"
+                           else "$n pts · ±%.1f m".format(transform.residualMeters)
         title = session.name
-
         return true
+    }
+
+    // ── Walk mode ─────────────────────────────────────────────────────────────
+
+    private fun toggleWalkMode() {
+        isWalkMode = !isWalkMode
+        mapView.walkMode = isWalkMode
+        if (isWalkMode) {
+            btnWalk.text = "🧭  Walk Mode  ON"
+            btnWalk.backgroundTintList = ColorStateList.valueOf(0xFF6A1B9A.toInt())
+            Toast.makeText(this,
+                "Walk mode on — map follows your direction of travel.\nPinch to zoom.",
+                Toast.LENGTH_SHORT).show()
+        } else {
+            btnWalk.text = "🧭  Walk Mode"
+            btnWalk.backgroundTintList = ColorStateList.valueOf(0xFF37474F.toInt())
+        }
     }
 
     // ── Track recording ───────────────────────────────────────────────────────
 
     private fun toggleRecording() {
         if (isRecording) {
-            // Stop recording
             saveCurrentTrack()
             isRecording = false
             currentTrack.clear()
             mapView.setLiveTrack(emptyList())
             btnRecord.text = "⏺  Start Recording Track"
-            btnRecord.backgroundTintList =
-                android.content.res.ColorStateList.valueOf(0xFF2E7D32.toInt())
+            btnRecord.backgroundTintList = ColorStateList.valueOf(0xFF2E7D32.toInt())
             Toast.makeText(this, "Track saved.", Toast.LENGTH_SHORT).show()
         } else {
-            // Start recording
             isRecording = true
             currentTrack.clear()
             btnRecord.text = "⏹  Stop Recording"
-            btnRecord.backgroundTintList =
-                android.content.res.ColorStateList.valueOf(0xFFFF5722.toInt())
-            Toast.makeText(this, "Recording started — GPS track is being saved.", Toast.LENGTH_SHORT).show()
+            btnRecord.backgroundTintList = ColorStateList.valueOf(0xFFFF5722.toInt())
+            Toast.makeText(this, "Track recording started.", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun saveCurrentTrack() {
-        if (currentTrack.size < 2) return   // no point saving a single point
+        if (currentTrack.size < 2) return
         session.tracks.add(currentTrack.toMutableList())
         SessionRepository.save(this, session)
         mapView.setSavedTracks(session.tracks)
@@ -191,7 +192,7 @@ class MapViewActivity : AppCompatActivity() {
         try {
             fusedClient.requestLocationUpdates(locationRequest, locationCallback, Looper.getMainLooper())
         } catch (e: SecurityException) {
-            Toast.makeText(this, "Location permission error: ${e.message}", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Location error: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 }
