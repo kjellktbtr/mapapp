@@ -80,8 +80,13 @@ object SessionRepository {
         File(sessionsDir(context), "${session.id}.json").writeText(json.toString(2))
     }
 
+    /**
+     * Copies the source photo into app-private storage, preserving the
+     * original file extension so a PNG stays a PNG, not a renamed JPEG.
+     */
     fun copyPhotoIntoStorage(context: Context, sourceFile: File, sessionId: String): String {
-        val dest = File(mapsDir(context), "$sessionId.jpg")
+        val ext  = sourceFile.extension.lowercase().ifEmpty { "jpg" }
+        val dest = File(mapsDir(context), "$sessionId.$ext")
         sourceFile.copyTo(dest, overwrite = true)
         return dest.absolutePath
     }
@@ -100,7 +105,10 @@ object SessionRepository {
 
     fun delete(context: Context, id: String) {
         File(sessionsDir(context), "$id.json").delete()
-        File(mapsDir(context),     "$id.jpg").delete()
+        // Photo can be any extension (.jpg, .png, …) — delete whichever file exists
+        mapsDir(context)
+            .listFiles { f -> f.nameWithoutExtension == id }
+            ?.forEach { it.delete() }
     }
 
     private fun parseSession(file: File): MapSession? = runCatching {

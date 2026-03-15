@@ -43,7 +43,16 @@ class MainActivity : AppCompatActivity() {
     private val pickImage =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri == null) return@registerForActivityResult
-            val tmp = File(externalCacheDir, "gallery_map_${System.currentTimeMillis()}.jpg")
+            // Detect the actual MIME type so we preserve PNG/JPEG/etc.
+            // Fallback to "jpg" if the type is unknown.
+            val mimeType = contentResolver.getType(uri) ?: "image/jpeg"
+            val ext = when (mimeType.lowercase()) {
+                "image/png"  -> "png"
+                "image/webp" -> "webp"
+                "image/gif"  -> "gif"
+                else         -> "jpg"
+            }
+            val tmp = File(externalCacheDir, "gallery_map_${System.currentTimeMillis()}.$ext")
             contentResolver.openInputStream(uri)?.use { it.copyTo(tmp.outputStream()) }
             openCalibration(tmp)
         }
