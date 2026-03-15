@@ -40,8 +40,9 @@ data class MapSession(
 // ──────────────────────────────────────────────────────────────────────────────
 object SessionRepository {
 
+    // Internal Storage/Android/data/com.example.mapapp/files/sessions/
     private fun sessionsDir(context: Context) =
-        File(context.filesDir, "sessions").also { it.mkdirs() }
+        File(context.getExternalFilesDir(null), "sessions").also { it.mkdirs() }
 
     private fun mapsDir(context: Context) =
         File(sessionsDir(context), "maps").also { it.mkdirs() }
