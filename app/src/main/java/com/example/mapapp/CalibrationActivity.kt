@@ -288,12 +288,36 @@ class CalibrationActivity : AppCompatActivity() {
 
     private fun showRemovePointDialog() {
         val all = buildPointList(); if (all.isEmpty()) return
+
+        // Compute per-point residuals if we have enough points for a transform.
+        // With only 2 points the similarity fit is exact (both residuals = 0),
+        // so residuals are only meaningful and shown for 3+ points.
+        val residuals: List<Double>? = if (all.size >= GeoTransform.MIN_POINTS) {
+            runCatching { GeoTransform(all).perPointResiduals }.getOrNull()
+        } else null
+
         val labels = all.mapIndexed { i, p ->
-            "Point ${i+1}  (${p.pixelX.toInt()}, ${p.pixelY.toInt()})  " +
-            "GPS %.5f, %.5f".format(p.latitude, p.longitude)
+            val residualStr = residuals?.getOrNull(i)?.let { err ->
+                // Flag suspiciously high errors clearly
+                val flag = when {
+                    err > 20.0 -> "  ⚠ HIGH"
+                    err > 5.0  -> "  !"
+                    else       -> ""
+                }
+                "  error: %.1f m%s".format(err, flag)
+            } ?: ""
+            "Point ${i+1}$residualStr\n  GPS %.5f, %.5f".format(p.latitude, p.longitude)
         }.toTypedArray()
+
+        val title = if (residuals != null)
+            "Remove point  (overall ±%.1f m)".format(residuals.let {
+                sqrt(it.sumOf { e -> e*e } / it.size)
+            })
+        else
+            "Remove a calibration point"
+
         AlertDialog.Builder(this)
-            .setTitle("Remove a calibration point")
+            .setTitle(title)
             .setItems(labels) { _, index -> removePoint(index) }
             .setNegativeButton("Cancel", null)
             .show()

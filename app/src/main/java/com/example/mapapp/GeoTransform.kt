@@ -27,7 +27,23 @@ class GeoTransform(val points: List<CalibrationPoint>) {
     private var a = 0.0; private var b = 0.0; private var c = 0.0
     private var d = 0.0; private var e = 0.0; private var f = 0.0
 
+    /** RMS fit error across all calibration points (metres). */
     var residualMeters: Double = 0.0
+        private set
+
+    /**
+     * Per-point fit error in metres, same order as [points].
+     *
+     * This tells you how well each individual calibration point agrees with
+     * the transform fitted from all points combined.  A bad point (wrongly
+     * tapped, or recorded with poor GPS accuracy) will show a much higher
+     * error than the others and is the right candidate to delete.
+     *
+     * Note: with exactly 2 points the similarity fit passes through both
+     * points exactly, so both residuals are 0.  Meaningful errors only appear
+     * with 3 or more points (affine LS), where any misfit shows up.
+     */
+    var perPointResiduals: List<Double> = emptyList()
         private set
 
     companion object {
@@ -57,28 +73,20 @@ class GeoTransform(val points: List<CalibrationPoint>) {
     /**
      * Returns the approximate ground distance (metres) represented by one
      * bitmap pixel at the given latitude.
-     *
-     * Used to make track line widths scale with map zoom:
-     *   strokeWidthBitmapPx = targetMetres / metersPerPixel(lat)
      */
     fun metersPerPixel(lat: Double): Double {
         val m      = 111_320.0
         val cosLat = cos(Math.toRadians(lat))
-        // How many metres does moving 1 pixel in X cover?
-        val mppX = sqrt((a * cosLat * m).pow(2) + (d * m).pow(2))
-        // How many metres does moving 1 pixel in Y cover?
-        val mppY = sqrt((b * cosLat * m).pow(2) + (e * m).pow(2))
+        val mppX   = sqrt((a * cosLat * m).pow(2) + (d * m).pow(2))
+        val mppY   = sqrt((b * cosLat * m).pow(2) + (e * m).pow(2))
         return (mppX + mppY) / 2.0
     }
 
     // ── 2-point similarity fit ────────────────────────────────────────────────
-    // Pixel-Y is flipped vs latitude, so we need rotation + reflection:
-    //   lon-row: [a,  b]       →  e = -a
-    //   lat-row: [b, -a]       →  d =  b
     private fun fitSimilarity() {
         val p1 = points[0]; val p2 = points[1]
-        val dpx = (p2.pixelX - p1.pixelX).toDouble()
-        val dpy = (p2.pixelY - p1.pixelY).toDouble()
+        val dpx  = (p2.pixelX - p1.pixelX).toDouble()
+        val dpy  = (p2.pixelY - p1.pixelY).toDouble()
         val dlon = p2.longitude - p1.longitude
         val dlat = p2.latitude  - p1.latitude
         val denom = dpx * dpx + dpy * dpy
@@ -108,8 +116,10 @@ class GeoTransform(val points: List<CalibrationPoint>) {
             doubleArrayOf(sumPxPy, sumPy2, sumPy),
             doubleArrayOf(sumPx,  sumPy,   n    )
         )
-        val solLon = gaussianElimination(ATA.map{it.clone()}.toTypedArray(), doubleArrayOf(sumPxLon, sumPyLon, sumLon))
-        val solLat = gaussianElimination(ATA.map{it.clone()}.toTypedArray(), doubleArrayOf(sumPxLat, sumPyLat, sumLat))
+        val solLon = gaussianElimination(ATA.map{it.clone()}.toTypedArray(),
+            doubleArrayOf(sumPxLon, sumPyLon, sumLon))
+        val solLat = gaussianElimination(ATA.map{it.clone()}.toTypedArray(),
+            doubleArrayOf(sumPxLat, sumPyLat, sumLat))
         a = solLon[0]; b = solLon[1]; c = solLon[2]
         d = solLat[0]; e = solLat[1]; f = solLat[2]
     }
@@ -123,9 +133,9 @@ class GeoTransform(val points: List<CalibrationPoint>) {
             M[col] = M[maxRow].also { M[maxRow] = M[col] }
             r[col] = r[maxRow].also { r[maxRow] = r[col] }
             for (row in col+1 until n) {
-                val f = M[row][col] / M[col][col]
-                r[row] -= f * r[col]
-                for (k in col until n) M[row][k] -= f * M[col][k]
+                val fac = M[row][col] / M[col][col]
+                r[row] -= fac * r[col]
+                for (k in col until n) M[row][k] -= fac * M[col][k]
             }
         }
         val x = DoubleArray(n)
@@ -139,16 +149,18 @@ class GeoTransform(val points: List<CalibrationPoint>) {
 
     private fun computeResidual() {
         if (points.isEmpty()) return
-        var sumSq = 0.0
         val m      = 111_320.0
         val avgLat = points.map { it.latitude }.average()
         val cosLat = cos(Math.toRadians(avgLat))
-        for (p in points) {
+
+        val errors = points.map { p ->
             val (predLat, predLon) = pixelToGps(p.pixelX, p.pixelY)
             val dLat = (predLat - p.latitude)  * m
             val dLon = (predLon - p.longitude) * m * cosLat
-            sumSq += dLat*dLat + dLon*dLon
+            sqrt(dLat*dLat + dLon*dLon)          // metres for this point
         }
-        residualMeters = sqrt(sumSq / points.size)
+
+        perPointResiduals = errors
+        residualMeters    = sqrt(errors.sumOf { it * it } / errors.size)
     }
 }
