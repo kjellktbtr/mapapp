@@ -11,7 +11,10 @@
         android:layout_height="wrap_content"
         android:orientation="vertical"
         android:background="#1E1E2E"
-        android:padding="14dp">
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="8dp">
 
         <TextView
             android:id="@+id/tvInstruction"
@@ -19,14 +22,14 @@
             android:layout_height="wrap_content"
             android:text="Loading..."
             android:textColor="#FFFFFF"
-            android:textSize="13sp"
-            android:lineSpacingExtra="3dp"/>
+            android:textSize="12sp"
+            android:lineSpacingExtra="2dp"/>
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:layout_marginTop="8dp">
+            android:layout_marginTop="6dp">
 
             <TextView
                 android:id="@+id/tvGpsStatus"
@@ -35,8 +38,9 @@
                 android:layout_weight="1"
                 android:text="GPS: searching…"
                 android:textColor="#AAAACC"
-                android:textSize="11sp"
-                android:fontFamily="monospace"/>
+                android:textSize="10sp"
+                android:fontFamily="monospace"
+                android:singleLine="true"/>
 
             <TextView
                 android:id="@+id/tvAccuracy"
@@ -44,13 +48,13 @@
                 android:layout_height="wrap_content"
                 android:text="±? m"
                 android:textColor="#66BB6A"
-                android:textSize="11sp"
+                android:textSize="10sp"
                 android:fontFamily="monospace"/>
         </LinearLayout>
 
     </LinearLayout>
 
-    <!-- Map image — fills all remaining space -->
+    <!-- Map image -->
     <ImageView
         android:id="@+id/imageView"
         android:layout_width="match_parent"
@@ -59,35 +63,39 @@
         android:scaleType="matrix"
         android:background="#222222"/>
 
-    <!-- Bottom buttons row -->
+    <!-- Bottom buttons: Remove (narrow) + Confirm (wide) -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="54dp"
+        android:layout_height="44dp"
         android:orientation="horizontal">
 
-        <!-- Remove a point (secondary action) -->
         <Button
             android:id="@+id/btnRemovePoint"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:text="✕  Remove Point"
-            android:textSize="13sp"
-            android:backgroundTint="#B71C1C"
-            android:textColor="#FFFFFF"
-            android:enabled="false"/>
+            android:layout_weight="2"
+            android:text="✕ Remove Point"
+            android:textSize="11sp"
+            android:textAllCaps="false"
+            android:backgroundTint="#7B1010"
+            android:textColor="#FFAAAA"
+            android:enabled="false"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"/>
 
-        <!-- Confirm the tapped point -->
         <Button
             android:id="@+id/btnConfirm"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_weight="2"
+            android:layout_weight="3"
             android:text="✓  Confirm This Point"
-            android:textSize="14sp"
+            android:textSize="12sp"
+            android:textAllCaps="false"
             android:backgroundTint="#2979FF"
             android:textColor="#FFFFFF"
-            android:enabled="false"/>
+            android:enabled="false"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"/>
 
     </LinearLayout>
 

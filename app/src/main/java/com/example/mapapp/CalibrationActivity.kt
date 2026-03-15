@@ -19,27 +19,29 @@ import kotlin.math.*
 class CalibrationActivity : AppCompatActivity() {
 
     companion object {
-        const val EXTRA_IMAGE_PATH = "image_path"
-        const val EXTRA_SESSION_ID = "session_id"
+        const val EXTRA_IMAGE_PATH    = "image_path"
+        const val EXTRA_SESSION_ID    = "session_id"
+        /** FloatArray(9) — pass the MapViewActivity matrix so we restore zoom. */
+        const val EXTRA_MATRIX_VALUES = "matrix_values"
     }
 
     // ── Views ─────────────────────────────────────────────────────────────────
-    private lateinit var imageView: ImageView
-    private lateinit var tvInstruction: TextView
-    private lateinit var tvGpsStatus: TextView
-    private lateinit var tvAccuracy: TextView
-    private lateinit var btnConfirm: Button
+    private lateinit var imageView:      ImageView
+    private lateinit var tvInstruction:  TextView
+    private lateinit var tvGpsStatus:    TextView
+    private lateinit var tvAccuracy:     TextView
+    private lateinit var btnConfirm:     Button
     private lateinit var btnRemovePoint: Button
 
     // ── Map state ─────────────────────────────────────────────────────────────
     private lateinit var originalBitmap: Bitmap
-    private var session: MapSession? = null
+    private var session:      MapSession? = null
     private var isImproveMode = false
-    private var step = 1
+    private var step          = 1
     private var pendingPoint1: CalibrationPoint? = null
 
     // ── GPS ───────────────────────────────────────────────────────────────────
-    private var currentGps: Triple<Double, Double, Float>? = null   // lat, lon, accuracy
+    private var currentGps: Triple<Double, Double, Float>? = null
     private lateinit var fusedClient: FusedLocationProviderClient
     private val locationRequest = LocationRequest.Builder(
         Priority.PRIORITY_HIGH_ACCURACY, 1000
@@ -56,28 +58,22 @@ class CalibrationActivity : AppCompatActivity() {
                 loc.accuracy < 30 -> 0xFFFFCA28.toInt()
                 else              -> 0xFFEF5350.toInt()
             })
+            redrawMarkers()   // refresh estimated-position dot as GPS improves
         }
     }
 
     // ── View transform (pan + zoom + rotate) ──────────────────────────────────
-    // We maintain a Matrix that maps bitmap pixels → ImageView screen pixels.
-    // Inverting it lets us convert any screen tap → bitmap pixel.
     private val viewMatrix    = Matrix()
     private val inverseMatrix = Matrix()
-
-    // For detecting a tap vs. a pan/zoom gesture
-    private var touchStartX = 0f
-    private var touchStartY = 0f
-    private var touchMoved  = false
-
-    // For two-finger rotation
-    private var lastAngle = 0f      // angle (degrees) between finger 0 and finger 1
-    private var pointerCount = 0
+    private var touchStartX   = 0f
+    private var touchStartY   = 0f
+    private var touchMoved    = false
+    private var lastAngle     = 0f
+    private var pointerCount  = 0
 
     private lateinit var scaleDetector: ScaleGestureDetector
 
     // ── Tap result ────────────────────────────────────────────────────────────
-    // The bitmap-space coordinate of the last confirmed tap (null = none yet)
     private var tapPoint: PointF? = null
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -102,32 +98,30 @@ class CalibrationActivity : AppCompatActivity() {
             }
             originalBitmap = BitmapFactory.decodeFile(session!!.photoPath)
         } else {
-            val imagePath = intent.getStringExtra(EXTRA_IMAGE_PATH) ?: run { finish(); return }
-            originalBitmap = BitmapFactory.decodeFile(imagePath)
+            originalBitmap = BitmapFactory.decodeFile(
+                intent.getStringExtra(EXTRA_IMAGE_PATH) ?: run { finish(); return }
+            )
         }
 
-        // Use matrix scale type so we control the transform ourselves
         imageView.scaleType = ImageView.ScaleType.MATRIX
 
-        // ── Scale gesture detector ───────────────────────────────────────────
         scaleDetector = ScaleGestureDetector(this,
             object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 override fun onScale(detector: ScaleGestureDetector): Boolean {
-                    applyScaleAround(detector.scaleFactor, detector.focusX, detector.focusY)
-                    return true
+                    touchMoved = true
+                    viewMatrix.postScale(detector.scaleFactor, detector.scaleFactor,
+                        detector.focusX, detector.focusY)
+                    applyMatrix(); return true
                 }
             })
 
-        // ── Touch handler ─────────────────────────────────────────────────────
         imageView.setOnTouchListener { _, event ->
             scaleDetector.onTouchEvent(event)
-            handleTouch(event)
-            true
+            handleTouch(event); true
         }
 
         btnConfirm.setOnClickListener     { confirmPoint() }
         btnConfirm.isEnabled = false
-
         btnRemovePoint.setOnClickListener { showRemovePointDialog() }
         btnRemovePoint.isEnabled = false
 
@@ -147,84 +141,71 @@ class CalibrationActivity : AppCompatActivity() {
         if (hasLocationPermission()) fusedClient.removeLocationUpdates(locationCallback)
     }
 
-    // ── Called once we know the ImageView size ────────────────────────────────
+    // Restore matrix after the ImageView has been laid out and has a size
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && viewMatrix.isIdentity) fitImageToView()
+        if (!hasFocus || imageView.width == 0) return
+
+        val passedMatrix = intent.getFloatArrayExtra(EXTRA_MATRIX_VALUES)
+        if (passedMatrix != null) {
+            // Restore the zoom/pan the user had in MapViewActivity
+            viewMatrix.setValues(passedMatrix)
+            applyMatrix()
+        } else if (viewMatrix.isIdentity) {
+            fitImageToView()
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    //  Touch handling
+    //  Touch
     // ─────────────────────────────────────────────────────────────────────────
-
     private fun handleTouch(event: MotionEvent) {
         when (event.actionMasked) {
-
             MotionEvent.ACTION_DOWN -> {
                 touchStartX = event.x; touchStartY = event.y
                 touchMoved = false; pointerCount = 1
             }
-
             MotionEvent.ACTION_POINTER_DOWN -> {
                 pointerCount = event.pointerCount
                 if (event.pointerCount == 2) lastAngle = fingerAngle(event)
             }
-
             MotionEvent.ACTION_MOVE -> {
                 if (!scaleDetector.isInProgress) {
                     if (event.pointerCount == 1) {
-                        // Pan
-                        val dx = event.x - touchStartX
-                        val dy = event.y - touchStartY
+                        val dx = event.x - touchStartX; val dy = event.y - touchStartY
                         if (abs(dx) > 5 || abs(dy) > 5) touchMoved = true
                         viewMatrix.postTranslate(dx, dy)
                         touchStartX = event.x; touchStartY = event.y
                         applyMatrix()
                     } else if (event.pointerCount == 2) {
-                        // Rotate around the midpoint of the two fingers
                         touchMoved = true
                         val newAngle = fingerAngle(event)
-                        val delta = newAngle - lastAngle
-                        // Ignore huge jumps (finger lift artefacts)
+                        val delta   = newAngle - lastAngle
                         if (abs(delta) < 45f) {
-                            val cx = (event.getX(0) + event.getX(1)) / 2f
-                            val cy = (event.getY(0) + event.getY(1)) / 2f
-                            viewMatrix.postRotate(delta, cx, cy)
+                            viewMatrix.postRotate(delta,
+                                (event.getX(0) + event.getX(1)) / 2f,
+                                (event.getY(0) + event.getY(1)) / 2f)
                             applyMatrix()
                         }
                         lastAngle = newAngle
                     }
                 }
             }
-
             MotionEvent.ACTION_POINTER_UP -> {
                 pointerCount = event.pointerCount - 1
-                // Reset pan origin to remaining finger so there's no jump
                 val remaining = if (event.actionIndex == 0) 1 else 0
                 touchStartX = event.getX(remaining); touchStartY = event.getY(remaining)
-                touchMoved = true   // don't register as tap after lifting second finger
+                touchMoved = true
             }
-
             MotionEvent.ACTION_UP -> {
-                if (!touchMoved && pointerCount == 1) {
-                    handleTap(event.x, event.y)
-                }
+                if (!touchMoved && pointerCount == 1) handleTap(event.x, event.y)
             }
         }
     }
 
-    /** Returns the angle (degrees) of the vector from pointer 0 to pointer 1. */
     private fun fingerAngle(event: MotionEvent): Float {
-        val dx = event.getX(1) - event.getX(0)
-        val dy = event.getY(1) - event.getY(0)
+        val dx = event.getX(1) - event.getX(0); val dy = event.getY(1) - event.getY(0)
         return Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
-    }
-
-    /** Apply zoom around a screen point. */
-    private fun applyScaleAround(factor: Float, focusX: Float, focusY: Float) {
-        touchMoved = true
-        viewMatrix.postScale(factor, factor, focusX, focusY)
-        applyMatrix()
     }
 
     private fun applyMatrix() {
@@ -236,15 +217,13 @@ class CalibrationActivity : AppCompatActivity() {
     // ─────────────────────────────────────────────────────────────────────────
     //  Tap → bitmap pixel
     // ─────────────────────────────────────────────────────────────────────────
-
     private fun handleTap(screenX: Float, screenY: Float) {
-        // Convert screen tap → bitmap pixel using the inverted view matrix
         val pts = floatArrayOf(screenX, screenY)
         inverseMatrix.mapPoints(pts)
-        val bitmapX = pts[0].coerceIn(0f, originalBitmap.width - 1f)
-        val bitmapY = pts[1].coerceIn(0f, originalBitmap.height - 1f)
-
-        tapPoint = PointF(bitmapX, bitmapY)
+        tapPoint = PointF(
+            pts[0].coerceIn(0f, originalBitmap.width  - 1f),
+            pts[1].coerceIn(0f, originalBitmap.height - 1f)
+        )
         redrawMarkers()
         btnConfirm.isEnabled = true
     }
@@ -252,21 +231,19 @@ class CalibrationActivity : AppCompatActivity() {
     // ─────────────────────────────────────────────────────────────────────────
     //  Step UI
     // ─────────────────────────────────────────────────────────────────────────
-
     private fun showStep(s: Int) {
         step = s; tapPoint = null; btnConfirm.isEnabled = false
-        val hasPoints = (session?.calibrationPoints?.size ?: 0) > 0 || pendingPoint1 != null
-        btnRemovePoint.isEnabled = hasPoints
+        btnRemovePoint.isEnabled = buildPointList().isNotEmpty()
         tvInstruction.text = when (s) {
             1 -> "STEP 1 of 2\n\nStand at a spot you can identify on the map.\n" +
-                 "Pinch/rotate to zoom in for precision, then tap that spot and press Confirm."
+                 "Pinch to zoom in for precision, then tap that spot and press Confirm."
             2 -> "STEP 2 of 2\n\nWalk to a DIFFERENT identifiable location (further = more accurate).\n" +
-                 "Zoom in for precision, then tap that spot and press Confirm."
+                 "Zoom in for precision, then tap and Confirm."
             3 -> {
                 val n = session?.calibrationPoints?.size ?: 0
-                "ADD POINT  ($n saved so far)\n\n" +
-                "Stand at a spot you can see on the map.\n" +
-                "Zoom/rotate for precision, then tap and Confirm."
+                "ADD POINT  ($n saved)\n\n" +
+                "Stand at a recognisable spot. The blue ghost dot shows your estimated position.\n" +
+                "Zoom in, tap the exact spot, then press Confirm."
             }
             else -> ""
         }
@@ -276,7 +253,6 @@ class CalibrationActivity : AppCompatActivity() {
     // ─────────────────────────────────────────────────────────────────────────
     //  Confirm / Remove
     // ─────────────────────────────────────────────────────────────────────────
-
     private fun confirmPoint() {
         val tap = tapPoint ?: return Toast.makeText(this, "Tap the map first", Toast.LENGTH_SHORT).show()
         val gps = currentGps ?: return Toast.makeText(this, "Waiting for GPS…", Toast.LENGTH_SHORT).show()
@@ -302,23 +278,20 @@ class CalibrationActivity : AppCompatActivity() {
                 val p1 = pendingPoint1 ?: return
                 val dx = cp.pixelX - p1.pixelX; val dy = cp.pixelY - p1.pixelY
                 if (sqrt((dx * dx + dy * dy).toDouble()) < 50) {
-                    Toast.makeText(this, "Points too close together — choose spots further apart.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Points too close — choose spots further apart.", Toast.LENGTH_LONG).show()
                     return
                 }
-                createAndOpenSession(listOf(p1, cp))
+                askForNameAndSave(listOf(p1, cp))
             }
         }
     }
 
     private fun showRemovePointDialog() {
-        val allPoints = buildPointList()
-        if (allPoints.isEmpty()) return
-
-        val labels = allPoints.mapIndexed { i, p ->
-            "Point ${i + 1}  —  pixel (${p.pixelX.toInt()}, ${p.pixelY.toInt()})" +
-            "\n  GPS %.5f, %.5f".format(p.latitude, p.longitude)
+        val all = buildPointList(); if (all.isEmpty()) return
+        val labels = all.mapIndexed { i, p ->
+            "Point ${i+1}  (${p.pixelX.toInt()}, ${p.pixelY.toInt()})  " +
+            "GPS %.5f, %.5f".format(p.latitude, p.longitude)
         }.toTypedArray()
-
         AlertDialog.Builder(this)
             .setTitle("Remove a calibration point")
             .setItems(labels) { _, index -> removePoint(index) }
@@ -326,10 +299,6 @@ class CalibrationActivity : AppCompatActivity() {
             .show()
     }
 
-    /**
-     * Returns all points in order: saved session points, then pendingPoint1,
-     * matching the numbered labels shown in the UI.
-     */
     private fun buildPointList(): List<CalibrationPoint> {
         val list = mutableListOf<CalibrationPoint>()
         session?.calibrationPoints?.let { list.addAll(it) }
@@ -338,42 +307,47 @@ class CalibrationActivity : AppCompatActivity() {
     }
 
     private fun removePoint(index: Int) {
-        val sessionPts = session?.calibrationPoints
+        val sessionPts  = session?.calibrationPoints
         val sessionSize = sessionPts?.size ?: 0
-
         if (index < sessionSize) {
-            // Remove from saved session
             sessionPts!!.removeAt(index)
-            if (isImproveMode) {
-                SessionRepository.save(this, session!!)
-                Toast.makeText(this, "Point removed and saved.", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(this, "Point removed.", Toast.LENGTH_SHORT).show()
-            }
+            if (isImproveMode) SessionRepository.save(this, session!!)
         } else {
-            // It's pendingPoint1
-            pendingPoint1 = null
-            step = 1
-            Toast.makeText(this, "Point 1 removed.", Toast.LENGTH_SHORT).show()
+            pendingPoint1 = null; step = 1
         }
-
-        tapPoint = null
-        btnConfirm.isEnabled = false
+        tapPoint = null; btnConfirm.isEnabled = false
         btnRemovePoint.isEnabled = buildPointList().isNotEmpty()
         showStep(if (isImproveMode) 3 else step)
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    //  Session creation
+    //  Name dialog + session creation
     // ─────────────────────────────────────────────────────────────────────────
-
-    private fun createAndOpenSession(points: List<CalibrationPoint>) {
-        val id = SessionRepository.newId()
-        val sourceFile = File(intent.getStringExtra(EXTRA_IMAGE_PATH)!!)
-        val savedPhotoPath = SessionRepository.copyPhotoIntoStorage(this, sourceFile, id)
+    private fun askForNameAndSave(points: List<CalibrationPoint>) {
         val dateStr = android.text.format.DateFormat.getDateFormat(this).format(java.util.Date())
+        val editText = android.widget.EditText(this).apply {
+            setText("Map $dateStr")
+            selectAll()
+            setPadding(48, 24, 48, 24)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Name this map")
+            .setMessage("You can rename it later from the main screen.")
+            .setView(editText)
+            .setCancelable(false)
+            .setPositiveButton("Save") { _, _ ->
+                val name = editText.text.toString().ifBlank { "Map $dateStr" }
+                createAndOpenSession(points, name)
+            }
+            .show()
+    }
+
+    private fun createAndOpenSession(points: List<CalibrationPoint>, name: String) {
+        val id         = SessionRepository.newId()
+        val sourceFile = File(intent.getStringExtra(EXTRA_IMAGE_PATH)!!)
+        val photoPath  = SessionRepository.copyPhotoIntoStorage(this, sourceFile, id)
         val newSession = MapSession(
-            id = id, name = "Map $dateStr", photoPath = savedPhotoPath,
+            id = id, name = name, photoPath = photoPath,
             calibrationPoints = points.toMutableList()
         )
         SessionRepository.save(this, newSession)
@@ -386,7 +360,6 @@ class CalibrationActivity : AppCompatActivity() {
     // ─────────────────────────────────────────────────────────────────────────
     //  GPS
     // ─────────────────────────────────────────────────────────────────────────
-
     private fun hasLocationPermission() =
         ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
                 PackageManager.PERMISSION_GRANTED
@@ -394,58 +367,88 @@ class CalibrationActivity : AppCompatActivity() {
     private fun startGps() {
         try {
             fusedClient.requestLocationUpdates(locationRequest, locationCallback, Looper.getMainLooper())
-            tvGpsStatus.text = "GPS: searching…"
-        } catch (e: SecurityException) {
-            tvGpsStatus.text = "GPS error: ${e.message}"
-        }
+        } catch (e: SecurityException) { tvGpsStatus.text = "GPS error: ${e.message}" }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
     //  Drawing
     // ─────────────────────────────────────────────────────────────────────────
 
-    private fun redrawMarkers() {
-        val bmp = originalBitmap.copy(Bitmap.Config.ARGB_8888, true)
-        val canvas = Canvas(bmp)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    /**
+     * Current zoom scale from viewMatrix, used to keep marker sizes constant.
+     * A marker drawn with bitmapRadius = TARGET_PX / scale appears as TARGET_PX on screen.
+     */
+    private fun currentViewScale(): Float {
+        val v = FloatArray(9); viewMatrix.getValues(v)
+        return sqrt(v[Matrix.MSCALE_X].toDouble().pow(2) +
+                    v[Matrix.MSKEW_Y] .toDouble().pow(2)).toFloat().coerceAtLeast(0.01f)
+    }
 
-        // All confirmed points
+    private fun redrawMarkers() {
+        val bmp    = originalBitmap.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(bmp)
+        val paint  = Paint(Paint.ANTI_ALIAS_FLAG)
+        val scale  = currentViewScale()
+
+        // Target marker size: 44 screen-pixels radius regardless of zoom
+        val markerR = 44f / scale
+        val labelSz = 26f / scale
+
+        // ── Ghost dot: estimated current position using existing transform ───
+        val transform = if (isImproveMode && session != null &&
+                            session!!.isCalibrated()) session!!.buildTransform() else null
+        val gps = currentGps
+        if (transform != null && gps != null) {
+            val (estPx, estPy) = transform.gpsToPixel(gps.first, gps.second)
+            // Halo
+            paint.color = 0x402979FF; paint.style = Paint.Style.FILL
+            canvas.drawCircle(estPx, estPy, markerR * 1.5f, paint)
+            // Ring
+            paint.color = Color.WHITE; paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 3f / scale
+            canvas.drawCircle(estPx, estPy, markerR * 0.8f, paint)
+            // Fill
+            paint.color = 0xFF2979FF.toInt(); paint.style = Paint.Style.FILL
+            canvas.drawCircle(estPx, estPy, markerR * 0.65f, paint)
+        }
+
+        // ── Confirmed calibration points ─────────────────────────────────────
         buildPointList().forEachIndexed { i, p ->
-            drawMarker(canvas, paint, p.pixelX, p.pixelY, Color.GREEN, "${i + 1}")
+            drawMarker(canvas, paint, p.pixelX, p.pixelY, Color.GREEN, "${i+1}", markerR, labelSz)
         }
-        // Current un-confirmed tap
+
+        // ── Current un-confirmed tap ─────────────────────────────────────────
         tapPoint?.let {
-            val nextLabel = "${buildPointList().size + 1}?"
-            drawMarker(canvas, paint, it.x, it.y, Color.RED, nextLabel)
+            val label = "${buildPointList().size + 1}?"
+            drawMarker(canvas, paint, it.x, it.y, Color.RED, label, markerR, labelSz)
         }
+
         imageView.setImageBitmap(bmp)
         imageView.imageMatrix = viewMatrix
     }
 
-    private fun drawMarker(canvas: Canvas, paint: Paint, x: Float, y: Float, color: Int, label: String) {
-        paint.color = Color.WHITE; paint.style = Paint.Style.FILL
-        canvas.drawCircle(x, y, 22f, paint)
+    private fun drawMarker(canvas: Canvas, paint: Paint,
+                           x: Float, y: Float, color: Int, label: String,
+                           radius: Float, labelSize: Float) {
+        paint.style = Paint.Style.FILL
+        paint.color = Color.WHITE
+        canvas.drawCircle(x, y, radius, paint)
         paint.color = color
-        canvas.drawCircle(x, y, 18f, paint)
-        paint.color = Color.WHITE; paint.textSize = 22f; paint.textAlign = Paint.Align.CENTER
-        canvas.drawText(label, x, y + 8f, paint)
+        canvas.drawCircle(x, y, radius * 0.82f, paint)
+        paint.color = Color.WHITE; paint.textSize = labelSize
+        paint.textAlign = Paint.Align.CENTER
+        canvas.drawText(label, x, y + labelSize * 0.35f, paint)
     }
-
-    // ─────────────────────────────────────────────────────────────────────────
-    //  Initial fit-to-view
-    // ─────────────────────────────────────────────────────────────────────────
 
     private fun fitImageToView() {
         val vw = imageView.width.toFloat();  if (vw == 0f) return
         val vh = imageView.height.toFloat()
         val bw = originalBitmap.width.toFloat()
         val bh = originalBitmap.height.toFloat()
-        val scale = minOf(vw / bw, vh / bh)
-        val dx = (vw - bw * scale) / 2f
-        val dy = (vh - bh * scale) / 2f
+        val s  = minOf(vw / bw, vh / bh)
         viewMatrix.reset()
-        viewMatrix.postScale(scale, scale)
-        viewMatrix.postTranslate(dx, dy)
+        viewMatrix.postScale(s, s)
+        viewMatrix.postTranslate((vw - bw * s) / 2f, (vh - bh * s) / 2f)
         applyMatrix()
     }
 }

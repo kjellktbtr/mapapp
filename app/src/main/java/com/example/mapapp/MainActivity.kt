@@ -3,13 +3,7 @@ package com.example.mapapp
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Bundle
-import android.os.Environment
-import android.provider.MediaStore
-import android.view.LayoutInflater
-import android.view.View
-import android.view.ViewGroup
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -20,28 +14,25 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
-/**
- * HOME SCREEN
- *
- * Three entry points:
- *   1. Take a photo with the camera  → CalibrationActivity
- *   2. Pick an image from the gallery → CalibrationActivity
- *   3. Resume a previously saved session → MapViewActivity
- */
 class MainActivity : AppCompatActivity() {
 
-    private var photoUri: Uri? = null
     private var photoFile: File? = null
 
-    // ── Permission launcher ──────────────────────────────────────────────────
-
-    private val requestPermissions =
+    private val requestCameraAndLocation =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
-            if (grants.values.all { it }) launchCamera()
-            else Toast.makeText(this, "Camera and Location permissions required", Toast.LENGTH_LONG).show()
+            if (grants[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
+                if (grants[Manifest.permission.CAMERA] == true) launchCamera()
+                else Toast.makeText(this, "Camera permission required", Toast.LENGTH_LONG).show()
+            } else {
+                Toast.makeText(this, "Location permission required", Toast.LENGTH_LONG).show()
+            }
         }
 
-    // ── Camera launcher ──────────────────────────────────────────────────────
+    private val requestLocationForGallery =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) pickImage.launch("image/*")
+            else Toast.makeText(this, "Location permission required", Toast.LENGTH_LONG).show()
+        }
 
     private val takePicture =
         registerForActivityResult(ActivityResultContracts.TakePicture()) { success ->
@@ -49,105 +40,120 @@ class MainActivity : AppCompatActivity() {
             else Toast.makeText(this, "Photo cancelled", Toast.LENGTH_SHORT).show()
         }
 
-    // ── Gallery launcher ─────────────────────────────────────────────────────
-
     private val pickImage =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri == null) return@registerForActivityResult
-            // Copy the gallery image to a temp file so we have a real File path
             val tmp = File(externalCacheDir, "gallery_map_${System.currentTimeMillis()}.jpg")
-            contentResolver.openInputStream(uri)?.use { input ->
-                tmp.outputStream().use { input.copyTo(it) }
-            }
+            contentResolver.openInputStream(uri)?.use { it.copyTo(tmp.outputStream()) }
             openCalibration(tmp)
         }
-
-    // ── Lifecycle ────────────────────────────────────────────────────────────
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
-
-        findViewById<Button>(R.id.btnCamera).setOnClickListener {
-            checkPermissionsAndLaunchCamera()
-        }
-        findViewById<Button>(R.id.btnGallery).setOnClickListener {
-            pickImage.launch("image/*")
-        }
-        findViewById<Button>(R.id.btnLoadSession).setOnClickListener {
-            showSessionPicker()
-        }
+        findViewById<Button>(R.id.btnCamera).setOnClickListener  { checkPermissionsAndLaunchCamera() }
+        findViewById<Button>(R.id.btnGallery).setOnClickListener { checkLocationThenGallery() }
+        findViewById<Button>(R.id.btnLoadSession).setOnClickListener { showSessionPicker() }
     }
 
     override fun onResume() {
         super.onResume()
-        // Refresh the "load session" button text with the count
         val count = SessionRepository.loadAll(this).size
-        findViewById<Button>(R.id.btnLoadSession).text =
-            if (count == 0) "📂  No Saved Maps" else "📂  Load Saved Map  ($count)"
-        findViewById<Button>(R.id.btnLoadSession).isEnabled = count > 0
+        val btn = findViewById<Button>(R.id.btnLoadSession)
+        btn.text      = if (count == 0) "📂  No Saved Maps" else "📂  Load Saved Map  ($count)"
+        btn.isEnabled = count > 0
     }
-
-    // ── Camera ───────────────────────────────────────────────────────────────
 
     private fun checkPermissionsAndLaunchCamera() {
         val needed = arrayOf(Manifest.permission.CAMERA, Manifest.permission.ACCESS_FINE_LOCATION)
-        if (needed.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED })
-            launchCamera()
-        else
-            requestPermissions.launch(needed)
+        if (needed.all { hasPermission(it) }) launchCamera()
+        else requestCameraAndLocation.launch(needed)
     }
 
     private fun launchCamera() {
-        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val file = File(externalCacheDir, "MAP_$timestamp.jpg").also { photoFile = it }
-        photoUri = FileProvider.getUriForFile(this, "com.example.mapapp.fileprovider", file)
-        takePicture.launch(photoUri)
+        val f = File(externalCacheDir,
+            "MAP_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.jpg")
+            .also { photoFile = it }
+        takePicture.launch(FileProvider.getUriForFile(this, "com.example.mapapp.fileprovider", f))
     }
 
-    // ── Navigation ───────────────────────────────────────────────────────────
+    private fun checkLocationThenGallery() {
+        if (hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) pickImage.launch("image/*")
+        else requestLocationForGallery.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
 
     private fun openCalibration(imageFile: File) {
-        val intent = Intent(this, CalibrationActivity::class.java).apply {
+        startActivity(Intent(this, CalibrationActivity::class.java).apply {
             putExtra(CalibrationActivity.EXTRA_IMAGE_PATH, imageFile.absolutePath)
-        }
-        startActivity(intent)
+        })
     }
 
-    // ── Session picker dialog ────────────────────────────────────────────────
+    // ── Session picker ────────────────────────────────────────────────────────
 
     private fun showSessionPicker() {
         val sessions = SessionRepository.loadAll(this)
         if (sessions.isEmpty()) return
-
-        // Build a simple list dialog
-        val names = sessions.map { s ->
+        val items = sessions.map { s ->
             "${s.name}\n${SessionRepository.formatDate(s.createdAt)} · ${s.calibrationPoints.size} pts"
         }.toTypedArray()
-
         AlertDialog.Builder(this)
             .setTitle("Load Saved Map")
-            .setItems(names) { _, index ->
-                val session = sessions[index]
-                val intent = Intent(this, MapViewActivity::class.java).apply {
-                    putExtra(MapViewActivity.EXTRA_SESSION_ID, session.id)
-                }
-                startActivity(intent)
-            }
+            .setItems(items) { _, i -> openSession(sessions[i]) }
             .setNegativeButton("Cancel", null)
-            .setNeutralButton("Manage") { _, _ -> showDeleteDialog(sessions) }
+            .setNeutralButton("Manage…") { _, _ -> showManageDialog(sessions) }
             .show()
     }
 
-    private fun showDeleteDialog(sessions: List<MapSession>) {
+    private fun openSession(session: MapSession) {
+        startActivity(Intent(this, MapViewActivity::class.java).apply {
+            putExtra(MapViewActivity.EXTRA_SESSION_ID, session.id)
+        })
+    }
+
+    private fun showManageDialog(sessions: List<MapSession>) {
         val names = sessions.map { it.name }.toTypedArray()
         AlertDialog.Builder(this)
-            .setTitle("Delete a Map")
-            .setItems(names) { _, index ->
-                SessionRepository.delete(this, sessions[index].id)
-                Toast.makeText(this, "Deleted: ${sessions[index].name}", Toast.LENGTH_SHORT).show()
+            .setTitle("Manage Maps")
+            .setItems(names) { _, i -> showMapOptions(sessions[i]) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showMapOptions(session: MapSession) {
+        val options = arrayOf("📂  Open", "✏️  Rename", "🗑️  Delete")
+        AlertDialog.Builder(this)
+            .setTitle(session.name)
+            .setItems(options) { _, i ->
+                when (i) {
+                    0 -> openSession(session)
+                    1 -> showRenameDialog(session)
+                    2 -> {
+                        SessionRepository.delete(this, session.id)
+                        Toast.makeText(this, "Deleted: ${session.name}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun showRenameDialog(session: MapSession) {
+        val editText = android.widget.EditText(this).apply {
+            setText(session.name); selectAll()
+            setPadding(48, 24, 48, 24)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Rename Map")
+            .setView(editText)
+            .setPositiveButton("Rename") { _, _ ->
+                val newName = editText.text.toString().ifBlank { session.name }
+                val updated = session.copy(name = newName)
+                SessionRepository.save(this, updated)
+                Toast.makeText(this, "Renamed to \"$newName\"", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
+
+    private fun hasPermission(p: String) =
+        ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
 }

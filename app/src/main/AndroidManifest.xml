@@ -4,11 +4,15 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <!-- READ_MEDIA_IMAGES: needed on Android 13+ to pick from gallery -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <!-- READ_EXTERNAL_STORAGE: needed on Android 12 and below for gallery -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+
+    <!-- Required for foreground service (track recording while screen is off) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- Notification permission (Android 13+) — we request at runtime -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="true"
@@ -24,9 +28,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
         <activity android:name=".CalibrationActivity" />
         <activity android:name=".MapViewActivity" />
+
+        <!--
+            Foreground service for GPS track recording.
+            foregroundServiceType="location" is required on Android 10+ to access
+            location while the app is not in the foreground (screen off).
+        -->
+        <service
+            android:name=".TrackRecordingService"
+            android:foregroundServiceType="location"
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

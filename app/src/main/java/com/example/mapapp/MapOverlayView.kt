@@ -9,19 +9,6 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import kotlin.math.*
 
-/**
- * Full-screen map view.
- *
- * FREE mode  (default)
- *   • Pinch to zoom
- *   • Two-finger rotate
- *   • Single-finger pan
- *
- * WALK mode
- *   • Pinch to zoom only — pan and rotation are driven by GPS
- *   • Map is rotated so the current travel direction points up
- *   • Current position is always centred on screen
- */
 class MapOverlayView @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null
 ) : View(context, attrs) {
@@ -29,33 +16,33 @@ class MapOverlayView @JvmOverloads constructor(
     // ── Data ──────────────────────────────────────────────────────────────────
     private var mapBitmap:    Bitmap?       = null
     private var geoTransform: GeoTransform? = null
+    private var gpsBmpX:      Float?        = null
+    private var gpsBmpY:      Float?        = null
 
-    // GPS position in bitmap-pixel space
-    private var gpsBmpX: Float? = null
-    private var gpsBmpY: Float? = null
-
-    // Smoothed heading (degrees, 0 = north, clockwise)
-    private var smoothedBearingSin = 0f
-    private var smoothedBearingCos = 1f   // start pointing north
-    private val bearingAlpha       = 0.15f // smoothing factor (lower = smoother)
-
-    private var savedTracks: List<List<TrackPoint>> = emptyList()
-    private var liveTrack:   List<TrackPoint>       = emptyList()
+    private var savedTracks:  List<List<TrackPoint>> = emptyList()
+    private var liveTrack:    List<TrackPoint>       = emptyList()
 
     // ── Walk mode ─────────────────────────────────────────────────────────────
     var walkMode: Boolean = false
-        set(value) {
-            field = value
-            if (value) rebuildWalkMatrix()
-            else       invalidate()
-        }
+        set(value) { field = value; if (value) rebuildWalkMatrix() else invalidate() }
 
-    // Zoom level preserved and shared between modes
-    private var currentScale: Float = 1f
+    private var currentScale       = 1f
+    private var smoothedBearingSin = 0f
+    private var smoothedBearingCos = 1f
+    private val bearingAlpha       = 0.15f
 
-    // ── View matrix (free mode) ───────────────────────────────────────────────
-    // In walk mode this is rebuilt every GPS update; in free mode the user controls it.
+    // ── Matrix ────────────────────────────────────────────────────────────────
     private val matrix = Matrix()
+
+    /** Returns the current matrix values (9 floats) so callers can persist zoom. */
+    fun getMatrixValues(): FloatArray = FloatArray(9).also { matrix.getValues(it) }
+
+    /** Restore a matrix previously obtained from getMatrixValues(). */
+    fun restoreMatrixValues(values: FloatArray) {
+        matrix.setValues(values)
+        currentScale = extractScale(values)
+        invalidate()
+    }
 
     // ── Paints ────────────────────────────────────────────────────────────────
     private val bitmapPaint      = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -67,31 +54,27 @@ class MapOverlayView @JvmOverloads constructor(
         color = 0x402979FF; style = Paint.Style.FILL }
     private val headingPaint     = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xCCFF5722.toInt(); style = Paint.Style.FILL }
-    private val savedTrackPaint  = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xBBBBBBBB.toInt(); style = Paint.Style.STROKE
-        strokeWidth = 6f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
-    private val liveTrackPaint   = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFFF5722.toInt(); style = Paint.Style.STROKE
-        strokeWidth = 7f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
 
-    // ── Scale gesture (used in both modes) ───────────────────────────────────
+    // Track paints — stroke width is set dynamically in drawTrack()
+    private val savedTrackPaint  = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xC055FFFF.toInt(); style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+    private val liveTrackPaint   = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xC0FFFF55.toInt(); style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+
+    // ── Gestures ──────────────────────────────────────────────────────────────
     private val scaleDetector = ScaleGestureDetector(context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                val factor = detector.scaleFactor
-                currentScale *= factor
-                if (walkMode) {
-                    // Zoom around screen centre in walk mode
-                    rebuildWalkMatrix()
-                } else {
-                    matrix.postScale(factor, factor, detector.focusX, detector.focusY)
-                    extractScaleFromMatrix()
-                }
-                invalidate(); return true
+                val f = detector.scaleFactor
+                currentScale *= f
+                if (walkMode) rebuildWalkMatrix()
+                else { matrix.postScale(f, f, detector.focusX, detector.focusY); invalidate() }
+                return true
             }
         })
 
-    // ── Pan + rotate (free mode only) ────────────────────────────────────────
     private val gestureDetector = GestureDetector(context,
         object : GestureDetector.SimpleOnGestureListener() {
             override fun onScroll(e1: MotionEvent?, e2: MotionEvent,
@@ -113,21 +96,14 @@ class MapOverlayView @JvmOverloads constructor(
         fitBitmapToView(); invalidate()
     }
 
-    /**
-     * Called on every GPS update.
-     * @param bearing  degrees clockwise from north (0–360), or NaN if unknown.
-     */
     fun updateGpsPosition(lat: Double, lon: Double, bearing: Float) {
         val (px, py) = (geoTransform ?: return).gpsToPixel(lat, lon)
         gpsBmpX = px; gpsBmpY = py
-
-        // Smooth the bearing using sin/cos components to avoid wrap artefacts
         if (!bearing.isNaN()) {
             val rad = Math.toRadians(bearing.toDouble())
             smoothedBearingSin = lerp(smoothedBearingSin, sin(rad).toFloat(), bearingAlpha)
             smoothedBearingCos = lerp(smoothedBearingCos, cos(rad).toFloat(), bearingAlpha)
         }
-
         if (walkMode) rebuildWalkMatrix() else invalidate()
     }
 
@@ -135,23 +111,13 @@ class MapOverlayView @JvmOverloads constructor(
     fun setLiveTrack(track: List<TrackPoint>)          { liveTrack   = track;  invalidate() }
 
     // ── Walk-mode matrix ──────────────────────────────────────────────────────
-
-    /**
-     * Rebuilds the view matrix for walk mode:
-     *   1. Translate so the GPS bitmap pixel is at the origin.
-     *   2. Scale by currentScale.
-     *   3. Rotate so the travel direction points up  (angle = -bearing).
-     *   4. Translate to screen centre.
-     */
     private fun rebuildWalkMatrix() {
         val px = gpsBmpX ?: return
         val py = gpsBmpY ?: return
         if (width == 0 || height == 0) return
-
         val bearingDeg = Math.toDegrees(
             atan2(smoothedBearingSin.toDouble(), smoothedBearingCos.toDouble())
         ).toFloat()
-
         matrix.reset()
         matrix.postTranslate(-px, -py)
         matrix.postScale(currentScale, currentScale)
@@ -161,43 +127,30 @@ class MapOverlayView @JvmOverloads constructor(
     }
 
     // ── Touch ─────────────────────────────────────────────────────────────────
-
     override fun onTouchEvent(event: MotionEvent): Boolean {
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
-
-        if (!walkMode) {
-            // Free mode: handle two-finger rotation
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN         -> activePointers = 1
-                MotionEvent.ACTION_POINTER_DOWN -> {
-                    activePointers = event.pointerCount
-                    if (event.pointerCount >= 2) lastRotAngle = fingerAngle(event)
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (event.pointerCount >= 2) {
-                        val newAngle = fingerAngle(event)
-                        val delta    = newAngle - lastRotAngle
-                        if (abs(delta) < 30f) {
-                            val cx = (event.getX(0) + event.getX(1)) / 2f
-                            val cy = (event.getY(0) + event.getY(1)) / 2f
-                            matrix.postRotate(delta, cx, cy)
-                            invalidate()
-                        }
-                        lastRotAngle = newAngle
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN         -> activePointers = 1
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                activePointers = event.pointerCount
+                if (!walkMode && event.pointerCount >= 2) lastRotAngle = fingerAngle(event)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!walkMode && event.pointerCount >= 2) {
+                    val newAngle = fingerAngle(event)
+                    val delta    = newAngle - lastRotAngle
+                    if (abs(delta) < 30f) {
+                        val cx = (event.getX(0) + event.getX(1)) / 2f
+                        val cy = (event.getY(0) + event.getY(1)) / 2f
+                        matrix.postRotate(delta, cx, cy)
+                        invalidate()
                     }
+                    lastRotAngle = newAngle
                 }
-                MotionEvent.ACTION_POINTER_UP -> activePointers = event.pointerCount - 1
-                MotionEvent.ACTION_UP         -> activePointers = 0
             }
-        } else {
-            // Walk mode: track pointer count so scaleDetector still works
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN         -> activePointers = 1
-                MotionEvent.ACTION_POINTER_DOWN -> activePointers = event.pointerCount
-                MotionEvent.ACTION_POINTER_UP   -> activePointers = event.pointerCount - 1
-                MotionEvent.ACTION_UP           -> activePointers = 0
-            }
+            MotionEvent.ACTION_POINTER_UP -> activePointers = event.pointerCount - 1
+            MotionEvent.ACTION_UP         -> activePointers = 0
         }
         return true
     }
@@ -209,7 +162,6 @@ class MapOverlayView @JvmOverloads constructor(
     }
 
     // ── Drawing ───────────────────────────────────────────────────────────────
-
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val bmp = mapBitmap ?: return
@@ -217,62 +169,74 @@ class MapOverlayView @JvmOverloads constructor(
 
         val transform = geoTransform
         if (transform != null) {
-            for (track in savedTracks) drawTrack(canvas, track, transform, savedTrackPaint)
-            if (liveTrack.isNotEmpty())  drawTrack(canvas, liveTrack, transform, liveTrackPaint)
+            val refLat = gpsBmpY?.let { transform.pixelToGps(gpsBmpX ?: 0f, it).first }
+                ?: transform.points.firstOrNull()?.latitude ?: 0.0
+
+            for (track in savedTracks) drawTrack(canvas, track, transform, refLat, savedTrackPaint)
+            if (liveTrack.isNotEmpty())  drawTrack(canvas, liveTrack, transform, refLat, liveTrackPaint)
         }
 
         drawGpsDot(canvas)
     }
 
-    private fun drawGpsDot(canvas: Canvas) {
-        val px = gpsBmpX ?: return
-        val py = gpsBmpY ?: return
-        val screen = floatArrayOf(px, py)
-        matrix.mapPoints(screen)
-        val sx = screen[0]; val sy = screen[1]
-
-        canvas.drawCircle(sx, sy, 40f, dotHaloPaint)
-        canvas.drawCircle(sx, sy, 16f, dotRingPaint)
-        canvas.drawCircle(sx, sy, 14f, dotFillPaint)
-
-        // In walk mode draw a heading chevron above the dot
-        if (walkMode) {
-            val chevronPath = Path().apply {
-                moveTo(sx,        sy - 32f)   // tip
-                lineTo(sx - 14f,  sy - 14f)   // left base
-                lineTo(sx,        sy - 20f)   // inner notch
-                lineTo(sx + 14f,  sy - 14f)   // right base
-                close()
-            }
-            canvas.drawPath(chevronPath, headingPaint)
-        }
-    }
-
+    /**
+     * Draws a track with scale-aware stroke width.
+     *
+     * Target: 1.0 m wide on the ground.
+     * The stroke is drawn in screen-pixel space (after mapPoints), so:
+     *   bitmapPxPerMetre = 1 / transform.metersPerPixel(lat)
+     *   screenPxPerBitmapPx = currentScale  (approx — ignores rotation, close enough)
+     *   strokePx = 1.0 * bitmapPxPerMetre * screenPxPerBitmapPx
+     * Clamped to a minimum of 3 screen pixels so tracks stay visible when zoomed out.
+     */
     private fun drawTrack(canvas: Canvas, track: List<TrackPoint>,
-                          transform: GeoTransform, paint: Paint) {
+                          transform: GeoTransform, refLat: Double, paint: Paint) {
         if (track.size < 2) return
+
+        val mpp = transform.metersPerPixel(refLat)
+        if (mpp > 0) {
+            val bitmapPxPerMetre = 1.0 / mpp
+            val strokePx = (1.0 * bitmapPxPerMetre * currentScale).toFloat()
+            paint.strokeWidth = maxOf(10.0f, strokePx)
+        } else {
+            paint.strokeWidth = 10.0f
+        }
+
         val path = Path()
         track.forEachIndexed { i, pt ->
-            val screen = floatArrayOf(*transform.gpsToPixel(pt.latitude, pt.longitude)
-                .let { (x, y) -> floatArrayOf(x, y) })
-            matrix.mapPoints(screen)
-            if (i == 0) path.moveTo(screen[0], screen[1])
-            else        path.lineTo(screen[0], screen[1])
+            val (bmpX, bmpY) = transform.gpsToPixel(pt.latitude, pt.longitude)
+            val s = floatArrayOf(bmpX, bmpY)
+            matrix.mapPoints(s)
+            if (i == 0) path.moveTo(s[0], s[1]) else path.lineTo(s[0], s[1])
         }
         canvas.drawPath(path, paint)
     }
 
-    // ── Helpers ───────────────────────────────────────────────────────────────
-
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        fitBitmapToView()
+    private fun drawGpsDot(canvas: Canvas) {
+        val px = gpsBmpX ?: return
+        val py = gpsBmpY ?: return
+        val s = floatArrayOf(px, py); matrix.mapPoints(s)
+        val sx = s[0]; val sy = s[1]
+        canvas.drawCircle(sx, sy, 40f, dotHaloPaint)
+        canvas.drawCircle(sx, sy, 16f, dotRingPaint)
+        canvas.drawCircle(sx, sy, 14f, dotFillPaint)
+        if (walkMode) {
+            val path = Path().apply {
+                moveTo(sx,       sy - 32f)
+                lineTo(sx - 14f, sy - 14f)
+                lineTo(sx,       sy - 20f)
+                lineTo(sx + 14f, sy - 14f)
+                close()
+            }
+            canvas.drawPath(path, headingPaint)
+        }
     }
 
-    /**
-     * Initial fit: scale the bitmap to fill the view, store currentScale.
-     * Also sets a sensible starting zoom for walk mode.
-     */
+    // ── Helpers ───────────────────────────────────────────────────────────────
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh); fitBitmapToView()
+    }
+
     private fun fitBitmapToView() {
         val bmp = mapBitmap ?: return
         if (width == 0 || height == 0) return
@@ -283,17 +247,9 @@ class MapOverlayView @JvmOverloads constructor(
                              (height - bmp.height * currentScale) / 2f)
     }
 
-    /**
-     * After a free-mode pinch we read back the current scale from the matrix
-     * so walk mode can resume at the same zoom level.
-     */
-    private fun extractScaleFromMatrix() {
-        val values = FloatArray(9)
-        matrix.getValues(values)
-        // values[Matrix.MSCALE_X] holds the x-scale (ignoring rotation)
-        currentScale = sqrt((values[Matrix.MSCALE_X].toDouble().pow(2) +
-                             values[Matrix.MSKEW_Y] .toDouble().pow(2))).toFloat()
-    }
+    private fun extractScale(values: FloatArray): Float =
+        sqrt(values[Matrix.MSCALE_X].toDouble().pow(2) +
+             values[Matrix.MSKEW_Y] .toDouble().pow(2)).toFloat()
 
     private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 }

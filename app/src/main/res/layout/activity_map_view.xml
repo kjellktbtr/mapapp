@@ -10,19 +10,19 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"/>
 
-    <!-- Top-right: calibration quality -->
+    <!-- Top-right: calibration quality chip -->
     <TextView
         android:id="@+id/tvCalibInfo"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|end"
-        android:layout_margin="12dp"
-        android:paddingHorizontal="10dp"
-        android:paddingVertical="4dp"
+        android:layout_margin="8dp"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="3dp"
         android:background="#AA1E1E2E"
         android:text="loading…"
         android:textColor="#AAAACC"
-        android:textSize="11sp"/>
+        android:textSize="10sp"/>
 
     <!-- Bottom overlay -->
     <LinearLayout
@@ -31,14 +31,17 @@
         android:layout_gravity="bottom"
         android:orientation="vertical"
         android:background="#CC000000"
-        android:padding="10dp">
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp">
 
-        <!-- Coords row -->
+        <!-- Coords + accuracy on one line -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:layout_marginBottom="8dp">
+            android:layout_marginBottom="6dp">
 
             <TextView
                 android:id="@+id/tvCoords"
@@ -47,57 +50,73 @@
                 android:layout_weight="1"
                 android:text="Waiting for GPS…"
                 android:textColor="#FFFFFF"
-                android:textSize="12sp"
-                android:fontFamily="monospace"/>
+                android:textSize="11sp"
+                android:fontFamily="monospace"
+                android:singleLine="true"/>
 
             <TextView
                 android:id="@+id/tvAccuracy"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
                 android:textColor="#66BB6A"
-                android:textSize="12sp"
+                android:textSize="11sp"
                 android:fontFamily="monospace"/>
         </LinearLayout>
 
-        <!-- Three-button row -->
+        <!-- Primary buttons row: Walk + Record -->
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btnAddPoint"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:layout_marginEnd="5dp"
-                android:text="＋ Calibrate"
-                android:textSize="11sp"
-                android:backgroundTint="#1565C0"
-                android:textColor="#FFFFFF"/>
+            android:layout_height="40dp"
+            android:orientation="horizontal"
+            android:layout_marginBottom="4dp">
 
             <Button
                 android:id="@+id/btnWalk"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_weight="1.4"
-                android:layout_marginEnd="5dp"
-                android:text="🧭  Walk Mode"
+                android:layout_weight="1"
+                android:layout_marginEnd="4dp"
+                android:text="🧭 Walk Mode"
                 android:textSize="11sp"
+                android:textAllCaps="false"
                 android:backgroundTint="#37474F"
-                android:textColor="#FFFFFF"/>
+                android:textColor="#FFFFFF"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"/>
 
             <Button
                 android:id="@+id/btnRecord"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_weight="1.6"
-                android:text="⏺  Record Track"
+                android:layout_weight="1"
+                android:text="⏺ Record Track"
                 android:textSize="11sp"
+                android:textAllCaps="false"
                 android:backgroundTint="#2E7D32"
-                android:textColor="#FFFFFF"/>
+                android:textColor="#FFFFFF"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"/>
 
         </LinearLayout>
+
+        <!-- Secondary row: Calibrate (used rarely, can be slim) -->
+        <Button
+            android:id="@+id/btnAddPoint"
+            android:layout_width="match_parent"
+            android:layout_height="34dp"
+            android:text="＋  Add Calibration Point"
+            android:textSize="10sp"
+            android:textAllCaps="false"
+            android:backgroundTint="#1A3A5C"
+            android:textColor="#AACCFF"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"/>
+
     </LinearLayout>
 
 </FrameLayout>
