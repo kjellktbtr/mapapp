@@ -64,11 +64,13 @@ class MapViewActivity : AppCompatActivity() {
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             recordingService = (binder as TrackRecordingService.LocalBinder).getService()
+            // Open the recording gate — points only accumulate from this moment,
+            // not from whenever the service happened to start.
+            recordingService!!.beginRecording()
             // Wire up GPS callback: service → mapView + UI
             recordingService!!.locationListener = { lat, lon, bearing ->
                 mapView.updateGpsPosition(lat, lon, bearing)
                 tvCoords.text   = "%.6f°N   %.6f°E".format(lat, lon)
-                // Live track comes from the service
                 mapView.setLiveTrack(recordingService!!.getTrack())
             }
         }
@@ -244,8 +246,8 @@ class MapViewActivity : AppCompatActivity() {
     private fun stopRecording() {
         isRecording = false
 
-        // Grab the finished track from the service before stopping it
-        val finishedTrack = recordingService?.getTrack() ?: emptyList()
+        // Close the recording gate and retrieve the finished track
+        val finishedTrack = recordingService?.endRecording() ?: emptyList()
         if (finishedTrack.size >= 2) {
             session.tracks.add(finishedTrack.toMutableList())
             SessionRepository.save(this, session)
