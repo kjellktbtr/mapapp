@@ -61,18 +61,26 @@ class MapViewActivity : AppCompatActivity() {
     // ── Track recording service ───────────────────────────────────────────────
     private var recordingService: TrackRecordingService? = null
     private var isRecording = false
+    // Set to true in doStartRecording() so onServiceConnected() knows
+    // to call beginRecording() when binding completes.
+    private var pendingBeginRecording = false
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             recordingService = (binder as TrackRecordingService.LocalBinder).getService()
-            // Wire up GPS → mapView. beginRecording() is only called from
-            // doStartRecording(), not here, so re-binding after a config change
-            // doesn't accidentally restart the track.
+            // Only open the recording gate on a fresh start, not on a re-bind
+            // after a config change (fold/unfold, rotation).
+            if (pendingBeginRecording) {
+                recordingService!!.beginRecording()
+                pendingBeginRecording = false
+            }
             recordingService!!.locationListener = { lat, lon, bearing ->
                 mapView.updateGpsPosition(lat, lon, bearing)
                 tvCoords.text = "%.6f°N   %.6f°E".format(lat, lon)
                 mapView.setLiveTrack(recordingService!!.getTrack())
             }
+            // Restore any already-recorded points (re-bind after config change)
+            mapView.setLiveTrack(recordingService!!.getTrack())
         }
         override fun onServiceDisconnected(name: ComponentName?) {
             recordingService?.locationListener = null
@@ -284,6 +292,7 @@ class MapViewActivity : AppCompatActivity() {
 
     private fun doStartRecording() {
         isRecording = true
+        pendingBeginRecording = true   // beginRecording() will be called in onServiceConnected
         stopOwnGps()
 
         val serviceIntent = Intent(this, TrackRecordingService::class.java)
