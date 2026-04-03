@@ -1,13 +1,13 @@
 package com.example.mapapp
 
 import android.Manifest
-import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
@@ -15,7 +15,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.*
@@ -24,6 +23,8 @@ class MapViewActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_SESSION_ID = "session_id"
+        private const val KEY_IS_RECORDING = "is_recording"
+        private const val KEY_IS_WALK_MODE = "is_walk_mode"
     }
 
     private lateinit var mapView:     MapOverlayView
@@ -39,7 +40,7 @@ class MapViewActivity : AppCompatActivity() {
     // ── Walk mode ─────────────────────────────────────────────────────────────
     private var isWalkMode = false
 
-    // ── GPS (used when NOT recording — service provides GPS during recording) ─
+    // ── Own GPS (used when not recording) ─────────────────────────────────────
     private lateinit var fusedClient: FusedLocationProviderClient
     private var ownGpsRunning = false
 
@@ -64,13 +65,12 @@ class MapViewActivity : AppCompatActivity() {
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             recordingService = (binder as TrackRecordingService.LocalBinder).getService()
-            // Open the recording gate — points only accumulate from this moment,
-            // not from whenever the service happened to start.
-            recordingService!!.beginRecording()
-            // Wire up GPS callback: service → mapView + UI
+            // Wire up GPS → mapView. beginRecording() is only called from
+            // doStartRecording(), not here, so re-binding after a config change
+            // doesn't accidentally restart the track.
             recordingService!!.locationListener = { lat, lon, bearing ->
                 mapView.updateGpsPosition(lat, lon, bearing)
-                tvCoords.text   = "%.6f°N   %.6f°E".format(lat, lon)
+                tvCoords.text = "%.6f°N   %.6f°E".format(lat, lon)
                 mapView.setLiveTrack(recordingService!!.getTrack())
             }
         }
@@ -83,9 +83,6 @@ class MapViewActivity : AppCompatActivity() {
     // ── Notification permission (Android 13+) ─────────────────────────────────
     private val requestNotificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-            // Whether granted or not, proceed with starting the service.
-            // On Android 13+ without permission the notification just won't show,
-            // but the service will still run.
             doStartRecording()
         }
 
@@ -93,15 +90,16 @@ class MapViewActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_map_view)
 
-        mapView      = findViewById(R.id.mapOverlayView)
-        tvCoords     = findViewById(R.id.tvCoords)
-        tvAccuracy   = findViewById(R.id.tvAccuracy)
-        tvCalibInfo  = findViewById(R.id.tvCalibInfo)
-        btnAddPoint  = findViewById(R.id.btnAddPoint)
-        btnRecord    = findViewById(R.id.btnRecord)
-        btnWalk      = findViewById(R.id.btnWalk)
+        // Restore state that must survive config changes not caught by
+        // android:configChanges (e.g. language change, unexpected recreate).
+        if (savedInstanceState != null) {
+            isRecording = savedInstanceState.getBoolean(KEY_IS_RECORDING, false)
+            isWalkMode  = savedInstanceState.getBoolean(KEY_IS_WALK_MODE,  false)
+        }
+
+        setContentView(R.layout.activity_map_view)
+        bindViews()
 
         val sessionId = intent.getStringExtra(EXTRA_SESSION_ID) ?: run {
             finish(); return
@@ -109,54 +107,110 @@ class MapViewActivity : AppCompatActivity() {
         if (!loadSession(sessionId)) return
 
         btnAddPoint.setOnClickListener {
-            // Pass current zoom matrix so CalibrationActivity can restore it
-            val matrixValues = mapView.getMatrixValues()
             startActivity(Intent(this, CalibrationActivity::class.java).apply {
                 putExtra(CalibrationActivity.EXTRA_SESSION_ID, session.id)
-                putExtra(CalibrationActivity.EXTRA_MATRIX_VALUES, matrixValues)
+                putExtra(CalibrationActivity.EXTRA_MATRIX_VALUES, mapView.getMatrixValues())
             })
         }
         btnRecord.setOnClickListener { toggleRecording() }
         btnWalk.setOnClickListener   { toggleWalkMode()  }
 
+        // Restore button visual state after recreate
+        updateRecordButton()
+        updateWalkButton()
+
         fusedClient = LocationServices.getFusedLocationProviderClient(this)
-        startOwnGps()
+
+        if (isRecording) {
+            // Re-bind to the still-running service (don't start a new one)
+            val serviceIntent = Intent(this, TrackRecordingService::class.java)
+            bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
+        } else {
+            startOwnGps()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_IS_RECORDING, isRecording)
+        outState.putBoolean(KEY_IS_WALK_MODE,  isWalkMode)
+    }
+
+    /**
+     * Called instead of destroy+recreate when a listed configChange occurs
+     * (fold/unfold, rotation, density change).
+     *
+     * We just re-inflate the layout and re-bind the views — all state variables
+     * (isRecording, isWalkMode, service connection) remain intact in memory.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        setContentView(R.layout.activity_map_view)
+        bindViews()
+
+        val sessionId = intent.getStringExtra(EXTRA_SESSION_ID) ?: return
+        loadSession(sessionId)
+
+        // Restore button visuals
+        updateRecordButton()
+        updateWalkButton()
+
+        // Re-attach walk mode to the new mapView instance
+        mapView.walkMode = isWalkMode
+
+        // Re-wire click listeners to new button instances
+        btnAddPoint.setOnClickListener {
+            startActivity(Intent(this, CalibrationActivity::class.java).apply {
+                putExtra(CalibrationActivity.EXTRA_SESSION_ID, session.id)
+                putExtra(CalibrationActivity.EXTRA_MATRIX_VALUES, mapView.getMatrixValues())
+            })
+        }
+        btnRecord.setOnClickListener { toggleRecording() }
+        btnWalk.setOnClickListener   { toggleWalkMode()  }
+
+        // Re-wire service listener to new mapView instance
+        recordingService?.locationListener = { lat, lon, bearing ->
+            mapView.updateGpsPosition(lat, lon, bearing)
+            tvCoords.text = "%.6f°N   %.6f°E".format(lat, lon)
+            mapView.setLiveTrack(recordingService!!.getTrack())
+        }
+        // Show any already-recorded track points
+        recordingService?.let { mapView.setLiveTrack(it.getTrack()) }
     }
 
     override fun onResume() {
         super.onResume()
         val id = intent.getStringExtra(EXTRA_SESSION_ID) ?: return
         loadSession(id)
-        // Make sure GPS is running (could have been stopped on a previous pause)
         if (!isRecording && !ownGpsRunning) startOwnGps()
     }
 
     override fun onPause() {
         super.onPause()
-        // When screen goes off / user switches apps while recording, the service
-        // keeps GPS running. We stop the activity's own GPS to avoid duplication.
         if (isRecording) stopOwnGps()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        // Don't unbind the service — we'll rebind in onStart if still recording.
     }
 
     override fun onStart() {
         super.onStart()
-        // Rebind to service if a recording is in progress
-        if (isRecording) {
-            val intent = Intent(this, TrackRecordingService::class.java)
-            bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+        // Rebind if we were recording and got unbound (e.g. app was backgrounded)
+        if (isRecording && recordingService == null) {
+            val serviceIntent = Intent(this, TrackRecordingService::class.java)
+            bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Intentionally do NOT unbind here — we want to keep the connection
+        // across config changes and backgrounding while recording.
     }
 
     override fun onDestroy() {
         super.onDestroy()
         stopOwnGps()
-        if (isRecording) {
-            // Detach listener but leave service running
+        // Only truly detach on a real destroy (not a config-change recreate).
+        // isChangingConfigurations() returns true during fold/rotate.
+        if (!isChangingConfigurations()) {
             recordingService?.locationListener = null
             try { unbindService(serviceConnection) } catch (_: Exception) {}
         }
@@ -200,6 +254,10 @@ class MapViewActivity : AppCompatActivity() {
     private fun toggleWalkMode() {
         isWalkMode = !isWalkMode
         mapView.walkMode = isWalkMode
+        updateWalkButton()
+    }
+
+    private fun updateWalkButton() {
         if (isWalkMode) {
             btnWalk.text = "🧭  Walk  ON"
             btnWalk.backgroundTintList = ColorStateList.valueOf(0xFF6A1B9A.toInt())
@@ -212,11 +270,8 @@ class MapViewActivity : AppCompatActivity() {
     // ── Track recording ───────────────────────────────────────────────────────
 
     private fun toggleRecording() {
-        if (isRecording) {
-            stopRecording()
-        } else {
-            // On Android 13+ we need notification permission for the foreground
-            // service notification. Request it if not yet granted.
+        if (isRecording) stopRecording()
+        else {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                     != PackageManager.PERMISSION_GRANTED) {
@@ -229,24 +284,19 @@ class MapViewActivity : AppCompatActivity() {
 
     private fun doStartRecording() {
         isRecording = true
-
-        // Stop own GPS — the service will be the GPS source from now
         stopOwnGps()
 
-        // Start the foreground service
         val serviceIntent = Intent(this, TrackRecordingService::class.java)
         ContextCompat.startForegroundService(this, serviceIntent)
         bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
 
-        btnRecord.text = "⏹  Stop Recording"
-        btnRecord.backgroundTintList = ColorStateList.valueOf(0xFFFF5722.toInt())
+        updateRecordButton()
         Toast.makeText(this, "Recording — continues when screen is off.", Toast.LENGTH_SHORT).show()
     }
 
     private fun stopRecording() {
         isRecording = false
 
-        // Close the recording gate and retrieve the finished track
         val finishedTrack = recordingService?.endRecording() ?: emptyList()
         if (finishedTrack.size >= 2) {
             session.tracks.add(finishedTrack.toMutableList())
@@ -255,21 +305,27 @@ class MapViewActivity : AppCompatActivity() {
         }
         mapView.setLiveTrack(emptyList())
 
-        // Disconnect and stop service
         recordingService?.locationListener = null
         try { unbindService(serviceConnection) } catch (_: Exception) {}
         recordingService = null
         stopService(Intent(this, TrackRecordingService::class.java))
 
-        // Resume activity's own GPS for the position dot
         startOwnGps()
-
-        btnRecord.text = "⏺  Record Track"
-        btnRecord.backgroundTintList = ColorStateList.valueOf(0xFF2E7D32.toInt())
+        updateRecordButton()
         Toast.makeText(this, "Track saved (${finishedTrack.size} points).", Toast.LENGTH_SHORT).show()
     }
 
-    // ── Own GPS (position dot when not recording) ─────────────────────────────
+    private fun updateRecordButton() {
+        if (isRecording) {
+            btnRecord.text = "⏹  Stop Recording"
+            btnRecord.backgroundTintList = ColorStateList.valueOf(0xFFFF5722.toInt())
+        } else {
+            btnRecord.text = "⏺  Record Track"
+            btnRecord.backgroundTintList = ColorStateList.valueOf(0xFF2E7D32.toInt())
+        }
+    }
+
+    // ── Own GPS ───────────────────────────────────────────────────────────────
 
     @SuppressWarnings("MissingPermission")
     private fun startOwnGps() {
@@ -286,5 +342,17 @@ class MapViewActivity : AppCompatActivity() {
         if (!ownGpsRunning) return
         fusedClient.removeLocationUpdates(locationCallback)
         ownGpsRunning = false
+    }
+
+    // ── Helpers ───────────────────────────────────────────────────────────────
+
+    private fun bindViews() {
+        mapView      = findViewById(R.id.mapOverlayView)
+        tvCoords     = findViewById(R.id.tvCoords)
+        tvAccuracy   = findViewById(R.id.tvAccuracy)
+        tvCalibInfo  = findViewById(R.id.tvCalibInfo)
+        btnAddPoint  = findViewById(R.id.btnAddPoint)
+        btnRecord    = findViewById(R.id.btnRecord)
+        btnWalk      = findViewById(R.id.btnWalk)
     }
 }

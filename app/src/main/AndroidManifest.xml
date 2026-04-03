@@ -7,11 +7,8 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
-
-    <!-- Required for foreground service (track recording while screen is off) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
-    <!-- Notification permission (Android 13+) — we request at runtime -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
@@ -28,14 +25,29 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
         <activity android:name=".CalibrationActivity" />
-        <activity android:name=".MapViewActivity" />
 
         <!--
-            Foreground service for GPS track recording.
-            foregroundServiceType="location" is required on Android 10+ to access
-            location while the app is not in the foreground (screen off).
+            configChanges: list every configuration change that MapViewActivity
+            handles itself, so Android does NOT destroy+recreate it.
+
+            This covers the Samsung Fold open/close:
+              screenSize, smallestScreenSize  — physical screen area changes
+              screenLayout                    — layout class (normal/large etc.) changes
+              orientation                     — rotation
+              density                         — DPI change when switching screens
+              keyboardHidden                  — soft keyboard appears/disappears
+              uiMode                          — day/night changes
+
+            With this attribute, onConfigurationChanged() is called instead of
+            destroy+create. We override it in MapViewActivity to reload the layout
+            when the screen size actually changes.
         -->
+        <activity
+            android:name=".MapViewActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden|uiMode" />
+
         <service
             android:name=".TrackRecordingService"
             android:foregroundServiceType="location"

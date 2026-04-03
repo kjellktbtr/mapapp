@@ -29,7 +29,7 @@ class MapOverlayView @JvmOverloads constructor(
     private var currentScale       = 1f
     private var smoothedBearingSin = 0f
     private var smoothedBearingCos = 1f
-    private val bearingAlpha       = 0.15f
+    private val bearingAlpha       = 0.35f  // higher = faster heading response
 
     // ── Matrix ────────────────────────────────────────────────────────────────
     private val matrix = Matrix()
