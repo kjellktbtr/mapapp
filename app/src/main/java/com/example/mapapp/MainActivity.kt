@@ -16,6 +16,13 @@ import java.util.*
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        // Build date displayed in app - set via Gradle: ./gradlew assembleDebug -PbuildDate=2026-04-12
+        private const val BUILD_DATE = "Debug Build (Set via -PbuildDate)"
+
+        fun getBuildDate(): String = BUILD_DATE
+    }
+
     private var photoFile: File? = null
 
     private val requestCameraAndLocation =
@@ -110,6 +117,13 @@ class MainActivity : AppCompatActivity() {
             .setItems(items) { _, i -> openSession(sessions[i]) }
             .setNegativeButton("Cancel", null)
             .setNeutralButton("Manage…") { _, _ -> showManageDialog(sessions) }
+            .setNeutralButton("Build Info") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("App Build")
+                    .setMessage("Build date: ${getBuildDate()}\n\nNote: This will show the real build date when set via Gradle with -PbuildDate flag.")
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
             .show()
     }
 

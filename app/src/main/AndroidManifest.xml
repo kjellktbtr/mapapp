@@ -26,7 +26,9 @@
             </intent-filter>
         </activity>
 
-        <activity android:name=".CalibrationActivity" />
+        <activity
+            android:name=".CalibrationActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden|uiMode" />
 
         <!--
             configChanges: list every configuration change that MapViewActivity

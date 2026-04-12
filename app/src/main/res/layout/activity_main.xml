@@ -20,7 +20,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:text="Photograph any paper map, calibrate with GPS,\nthen navigate with a live position dot."
-        android:textSize="14sp"
+        android:textSize="12sp"
         android:textColor="#AAAACC"
         android:gravity="center"
         android:lineSpacingExtra="3dp"
@@ -32,7 +32,7 @@
         android:layout_width="260dp"
         android:layout_height="52dp"
         android:text="📷  Take Photo of Map"
-        android:textSize="15sp"
+        android:textSize="12sp"
         android:backgroundTint="#2979FF"
         android:textColor="#FFFFFF"
         android:layout_marginBottom="14dp"/>
@@ -43,7 +43,7 @@
         android:layout_width="260dp"
         android:layout_height="52dp"
         android:text="🖼️  Choose from Gallery"
-        android:textSize="15sp"
+        android:textSize="12sp"
         android:backgroundTint="#5E35B1"
         android:textColor="#FFFFFF"
         android:layout_marginBottom="14dp"/>
@@ -54,7 +54,7 @@
         android:layout_width="260dp"
         android:layout_height="52dp"
         android:text="📂  Load Saved Map"
-        android:textSize="15sp"
+        android:textSize="12sp"
         android:backgroundTint="#00695C"
         android:textColor="#FFFFFF"/>
 

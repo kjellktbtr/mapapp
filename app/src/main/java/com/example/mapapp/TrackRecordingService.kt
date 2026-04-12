@@ -32,8 +32,9 @@ class TrackRecordingService : Service() {
         private const val CHANNEL_ID      = "track_recording"
         private const val NOTIFICATION_ID = 1001
 
-        const val MAX_ACCURACY_M  = 20f   // discard fixes worse than this
-        const val MAX_SPEED_MS    = 5.0   // discard fixes implying > 5 m/s (~18 km/h)
+        // Relaxed thresholds for better indoor/weak signal recording
+        const val MAX_ACCURACY_M  = 100f  // Accept fixes up to 100m accurate
+        const val MAX_SPEED_MS    = 10.0  // Allow speeds up to 10 m/s (~36 km/h)
     }
 
     // ── Binder ────────────────────────────────────────────────────────────────
@@ -65,13 +66,24 @@ class TrackRecordingService : Service() {
             val loc = result.lastLocation ?: return
             latestBearing = if (loc.hasSpeed() && loc.speed > 0.5f) loc.bearing else Float.NaN
 
+            android.util.Log.d("TrackRecSvc", "LOCATION UPDATE: lat=$loc.latitude, lon=$loc.longitude, acc=${loc.accuracy}m, speed=${loc.speed} m/s, bearing=${loc.bearing}")
+            android.util.Log.d("TrackRecSvc", "  isRecording=$isRecording, shouldAccept=${shouldAccept(loc)}, lastAccepted=$lastAccepted")
+
             // Always forward to Activity for live dot / walk mode
             locationListener?.invoke(loc.latitude, loc.longitude, latestBearing)
 
             // Only store a track point if the user has explicitly started recording
             // AND the fix passes the quality filter
-            if (isRecording && shouldAccept(loc)) {
+            val shouldStore = isRecording && shouldAccept(loc)
+            if (shouldStore) {
                 trackPoints.add(TrackPoint(loc.latitude, loc.longitude))
+                android.util.Log.d("TrackRecSvc", "  STORED: point $trackPoints (total=${trackPoints.size})")
+            } else if (!isRecording) {
+                android.util.Log.w("TrackRecSvc", "  GATE CLOSED: ignoring (acc=${loc.accuracy}m, speed=${loc.speed} m/s)")
+            } else {
+                android.util.Log.w("TrackRecSvc", "  REJECTED: acc=${loc.accuracy}m (max=${MAX_ACCURACY_M}), speed=${loc.speed} m/s (max=${MAX_SPEED_MS})")
+            }
+            if (lastAccepted != null) {
                 lastAccepted = loc
             }
         }
@@ -95,10 +107,17 @@ class TrackRecordingService : Service() {
     // ── Public API ────────────────────────────────────────────────────────────
 
     /**
+     * Callback called when the service is fully initialized (GPS started).
+     * The Activity will call beginRecording() here or directly.
+     */
+    var onServiceReady: (() -> Unit)? = null
+
+    /**
      * Call this (after binding) when the user presses Start Recording.
      * Clears any previously accumulated points and opens the gate.
      */
     fun beginRecording() {
+        android.util.Log.d("TrackRecSvc", "beginRecording() called, current points=${trackPoints.size}")
         trackPoints.clear()
         lastAccepted = null
         isRecording  = true
@@ -109,6 +128,7 @@ class TrackRecordingService : Service() {
      * Closes the gate and returns the finished track.
      */
     fun endRecording(): List<TrackPoint> {
+        android.util.Log.d("TrackRecSvc", "endRecording() called, returning ${trackPoints.size} points")
         isRecording = false
         return trackPoints.toList()
     }
@@ -139,14 +159,27 @@ class TrackRecordingService : Service() {
     // ── GPS ───────────────────────────────────────────────────────────────────
 
     private fun startGps() {
-        if (ContextCompat.checkSelfPermission(this,
-                android.Manifest.permission.ACCESS_FINE_LOCATION) !=
-                    PackageManager.PERMISSION_GRANTED) return
+        android.util.Log.d("TrackRecSvc", "startGps() called")
+        val permissionGranted = ContextCompat.checkSelfPermission(this,
+                android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+                    PackageManager.PERMISSION_GRANTED
+        android.util.Log.d("TrackRecSvc", "  Permission granted: $permissionGranted")
+        if (!permissionGranted) {
+            android.util.Log.e("TrackRecSvc", "GPS permission denied, cannot start location updates")
+            return
+        }
         try {
             fusedClient.requestLocationUpdates(
                 locationRequest, locationCallback, Looper.getMainLooper()
             )
-        } catch (_: SecurityException) {}
+            android.util.Log.d("TrackRecSvc", "GPS updates registered with FusedClient")
+            // Immediately invoke callback - this fires when service is fully ready
+            onServiceReady?.invoke()
+        } catch (e: SecurityException) {
+            android.util.Log.e("TrackRecSvc", "Failed to request GPS: ${e.message}")
+        } catch (e: Exception) {
+            android.util.Log.e("TrackRecSvc", "GPS error: ${e.message}")
+        }
     }
 
     // ── Notification ──────────────────────────────────────────────────────────

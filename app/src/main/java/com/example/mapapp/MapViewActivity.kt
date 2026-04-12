@@ -61,28 +61,47 @@ class MapViewActivity : AppCompatActivity() {
     // ── Track recording service ───────────────────────────────────────────────
     private var recordingService: TrackRecordingService? = null
     private var isRecording = false
-    // Set to true in doStartRecording() so onServiceConnected() knows
-    // to call beginRecording() when binding completes.
+    // Set to true in doStartRecording() so onServiceReady() knows
+    // to call beginRecording() when the service is ready.
     private var pendingBeginRecording = false
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             recordingService = (binder as TrackRecordingService.LocalBinder).getService()
-            // Only open the recording gate on a fresh start, not on a re-bind
-            // after a config change (fold/unfold, rotation).
-            if (pendingBeginRecording) {
-                recordingService!!.beginRecording()
-                pendingBeginRecording = false
+            android.util.Log.d("MapView", "Service connected")
+
+            // Immediately begin recording since we're already connected and bound
+            // This ensures the gate opens even if the callback timing is off
+            android.util.Log.d("MapView", ">>> Immediate beginRecording() from onServiceConnected <<<")
+            recordingService!!.beginRecording()
+            pendingBeginRecording = false  // Clear the flag
+
+            // Register callback for when the service is fully ready
+            recordingService!!.onServiceReady = {
+                android.util.Log.d("MapView", ">>> SERVICE READY CALLBACK INVOKED <<< pendingBeginRecording = $pendingBeginRecording")
+                // Only begin recording on fresh start, not on re-bind
+                if (pendingBeginRecording) {
+                    android.util.Log.d("MapView", ">>> Calling beginRecording() <<<")
+                    recordingService!!.beginRecording()
+                    pendingBeginRecording = false
+                } else {
+                    android.util.Log.d("MapView", ">>> pendingBeginRecording is false, skipping beginRecording() <<<")
+                }
             }
             recordingService!!.locationListener = { lat, lon, bearing ->
                 mapView.updateGpsPosition(lat, lon, bearing)
                 tvCoords.text = "%.6f°N   %.6f°E".format(lat, lon)
+                val currentTrackSize = recordingService?.getTrack()?.size ?: 0
+                if (isRecording) {
+                    android.util.Log.d("MapView", "Live GPS: $lat, $lon, bearing=$bearing, track=$currentTrackSize pts")
+                }
                 mapView.setLiveTrack(recordingService!!.getTrack())
             }
             // Restore any already-recorded points (re-bind after config change)
             mapView.setLiveTrack(recordingService!!.getTrack())
         }
         override fun onServiceDisconnected(name: ComponentName?) {
+            android.util.Log.d("MapView", "Service disconnected")
             recordingService?.locationListener = null
             recordingService = null
         }
@@ -291,22 +310,33 @@ class MapViewActivity : AppCompatActivity() {
     }
 
     private fun doStartRecording() {
+        android.util.Log.d("MapView", "doStartRecording called - isRecording=$isRecording")
+        android.util.Log.d("MapView", "Android version: ${Build.VERSION.SDK_INT}")
+        android.util.Log.d("MapView", "Location permission check: ${ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION)}")
+        android.util.Log.d("MapView", "Notification permission check: ${ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)}")
+
         isRecording = true
-        pendingBeginRecording = true   // beginRecording() will be called in onServiceConnected
         stopOwnGps()
 
         val serviceIntent = Intent(this, TrackRecordingService::class.java)
         ContextCompat.startForegroundService(this, serviceIntent)
         bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
 
+        // Call beginRecording() directly as a fallback - this ensures the gate
+        // opens even if the service is slow or onServiceReady() never fires.
+        // The service will call it again in onServiceReady(), but that's fine.
+        recordingService?.beginRecording()
+
         updateRecordButton()
         Toast.makeText(this, "Recording — continues when screen is off.", Toast.LENGTH_SHORT).show()
     }
 
     private fun stopRecording() {
+        android.util.Log.d("MapView", "stopRecording called - finishedTrack size = ${recordingService?.getTrack()?.size ?: 0}")
         isRecording = false
 
         val finishedTrack = recordingService?.endRecording() ?: emptyList()
+        android.util.Log.d("MapView", "EndRecording returned ${finishedTrack.size} points")
         if (finishedTrack.size >= 2) {
             session.tracks.add(finishedTrack.toMutableList())
             SessionRepository.save(this, session)
