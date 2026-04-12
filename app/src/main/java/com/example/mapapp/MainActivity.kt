@@ -112,19 +112,28 @@ class MainActivity : AppCompatActivity() {
         val items = sessions.map { s ->
             "${s.name}\n${SessionRepository.formatDate(s.createdAt)} · ${s.calibrationPoints.size} pts"
         }.toTypedArray()
-        AlertDialog.Builder(this)
+
+        // First button group: session actions
+        val sessionBuilder = AlertDialog.Builder(this)
             .setTitle("Load Saved Map")
             .setItems(items) { _, i -> openSession(sessions[i]) }
             .setNegativeButton("Cancel", null)
-            .setNeutralButton("Manage…") { _, _ -> showManageDialog(sessions) }
-            .setNeutralButton("Build Info") { _, _ ->
+
+        // Second button: Build Info
+        sessionBuilder
+            .setNeutralButton("ℹ️ Build Info") { _, _ ->
                 AlertDialog.Builder(this)
                     .setTitle("App Build")
                     .setMessage("Build date: ${getBuildDate()}\n\nNote: This will show the real build date when set via Gradle with -PbuildDate flag.")
                     .setPositiveButton("OK", null)
                     .show()
             }
-            .show()
+
+        // Third button: Manage all maps
+        sessionBuilder
+            .setNeutralButton("📋 Manage Maps") { _, _ -> showManageAllMaps(sessions) }
+
+        sessionBuilder.show()
     }
 
     private fun openSession(session: MapSession) {
@@ -133,7 +142,7 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    private fun showManageDialog(sessions: List<MapSession>) {
+    private fun showManageAllMaps(sessions: List<MapSession>) {
         val names = sessions.map { it.name }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("Manage Maps")
@@ -156,6 +165,14 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+            .show()
+    }
+
+    private fun showBuildInfo() {
+        AlertDialog.Builder(this)
+            .setTitle("App Build")
+            .setMessage("Build date: ${getBuildDate()}")
+            .setPositiveButton("OK", null)
             .show()
     }
 

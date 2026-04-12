@@ -24,6 +24,16 @@
         android:textColor="#AAAACC"
         android:gravity="center"
         android:lineSpacingExtra="3dp"
+        android:layout_marginBottom="4dp"/>
+
+    <!-- Build information -->
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Build: ${MainActivity.getBuildDate()}"
+        android:textSize="9sp"
+        android:textColor="#555566"
+        android:gravity="center"
         android:layout_marginBottom="48dp"/>
 
     <!-- Take a new photo -->
