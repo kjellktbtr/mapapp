@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.*
 import android.util.AttributeSet
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -18,9 +19,25 @@ class MapOverlayView @JvmOverloads constructor(
     private var geoTransform: GeoTransform? = null
     private var gpsBmpX:      Float?        = null
     private var gpsBmpY:      Float?        = null
+    private var gpsLat:       Double?       = null
+    private var gpsLon:       Double?       = null
 
     private var savedTracks:  List<List<TrackPoint>> = emptyList()
     private var liveTrack:    List<TrackPoint>       = emptyList()
+
+    // ── Navigation target ─────────────────────────────────────────────────────
+    private var targetLat: Double? = null
+    private var targetLon: Double? = null
+
+    fun getTargetCoords(): Pair<Double, Double>? {
+        val lat = targetLat ?: return null
+        val lon = targetLon ?: return null
+        return Pair(lat, lon)
+    }
+
+    fun setTargetCoords(lat: Double, lon: Double) {
+        targetLat = lat; targetLon = lon; invalidate()
+    }
 
     // ── Walk mode ─────────────────────────────────────────────────────────────
     var walkMode: Boolean = false
@@ -55,6 +72,19 @@ class MapOverlayView @JvmOverloads constructor(
     private val headingPaint     = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xCCFF5722.toInt(); style = Paint.Style.FILL }
 
+    // Navigation target paints
+    private val targetLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt(); style = Paint.Style.STROKE
+        strokeWidth = 4f; pathEffect = DashPathEffect(floatArrayOf(20f, 12f), 0f) }
+    private val targetMarkerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFF6F00.toInt(); style = Paint.Style.FILL }
+    private val targetMarkerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 3f }
+    private val targetLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE; textSize = 48f; typeface = Typeface.DEFAULT_BOLD }
+    private val targetLabelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xCC000000.toInt(); style = Paint.Style.FILL }
+
     // Track paints — stroke width is set dynamically in drawTrack()
     private val savedTrackPaint  = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xC055FFFF.toInt(); style = Paint.Style.STROKE
@@ -84,6 +114,34 @@ class MapOverlayView @JvmOverloads constructor(
                 }
                 return true
             }
+
+            override fun onLongPress(e: MotionEvent) {
+                val transform = geoTransform ?: return
+                val inv = Matrix()
+                if (!matrix.invert(inv)) return
+                val pt = floatArrayOf(e.x, e.y)
+                inv.mapPoints(pt)
+                val (lat, lon) = transform.pixelToGps(pt[0], pt[1])
+                targetLat = lat; targetLon = lon
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                invalidate()
+            }
+
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
+                val tLat = targetLat ?: return false
+                val tLon = targetLon ?: return false
+                val transform = geoTransform ?: return false
+                val (bmpX, bmpY) = transform.gpsToPixel(tLat, tLon)
+                val s = floatArrayOf(bmpX, bmpY)
+                matrix.mapPoints(s)
+                val dx = e.x - s[0]; val dy = e.y - s[1]
+                if (dx * dx + dy * dy < 50f * 50f) {
+                    targetLat = null; targetLon = null
+                    invalidate()
+                    return true
+                }
+                return false
+            }
         })
 
     private var activePointers = 0
@@ -99,11 +157,13 @@ class MapOverlayView @JvmOverloads constructor(
     fun updateGpsPosition(lat: Double, lon: Double, bearing: Float) {
         val (px, py) = (geoTransform ?: return).gpsToPixel(lat, lon)
         gpsBmpX = px; gpsBmpY = py
+        gpsLat = lat; gpsLon = lon
         if (!bearing.isNaN()) {
             val rad = Math.toRadians(bearing.toDouble())
             smoothedBearingSin = lerp(smoothedBearingSin, sin(rad).toFloat(), bearingAlpha)
             smoothedBearingCos = lerp(smoothedBearingCos, cos(rad).toFloat(), bearingAlpha)
         }
+        checkTargetProximity()
         if (walkMode) rebuildWalkMatrix() else invalidate()
     }
 
@@ -177,6 +237,7 @@ class MapOverlayView @JvmOverloads constructor(
         }
 
         drawGpsDot(canvas)
+        drawTargetLine(canvas)
     }
 
     /**
@@ -230,6 +291,72 @@ class MapOverlayView @JvmOverloads constructor(
             }
             canvas.drawPath(path, headingPaint)
         }
+    }
+
+    // ── Navigation target ─────────────────────────────────────────────────────
+
+    private fun checkTargetProximity() {
+        val lat  = gpsLat    ?: return
+        val lon  = gpsLon    ?: return
+        val tLat = targetLat ?: return
+        val tLon = targetLon ?: return
+        val m      = 111_320.0
+        val cosLat = cos(Math.toRadians(lat))
+        val dLat   = (tLat - lat) * m
+        val dLon   = (tLon - lon) * m * cosLat
+        if (dLat * dLat + dLon * dLon < 25.0) {
+            targetLat = null; targetLon = null; invalidate()
+        }
+    }
+
+    private fun drawTargetLine(canvas: Canvas) {
+        val lat       = gpsLat       ?: return
+        val lon       = gpsLon       ?: return
+        val tLat      = targetLat    ?: return
+        val tLon      = targetLon    ?: return
+        val transform = geoTransform ?: return
+
+        val gpsSrc = floatArrayOf(gpsBmpX ?: return, gpsBmpY ?: return)
+        matrix.mapPoints(gpsSrc)
+
+        val (tBmpX, tBmpY) = transform.gpsToPixel(tLat, tLon)
+        val tScr = floatArrayOf(tBmpX, tBmpY)
+        matrix.mapPoints(tScr)
+
+        canvas.drawLine(gpsSrc[0], gpsSrc[1], tScr[0], tScr[1], targetLinePaint)
+
+        canvas.drawCircle(tScr[0], tScr[1], 18f, targetMarkerPaint)
+        canvas.drawCircle(tScr[0], tScr[1], 18f, targetMarkerRingPaint)
+
+        val m      = 111_320.0
+        val cosLat = cos(Math.toRadians(lat))
+        val dLat   = (tLat - lat) * m
+        val dLon   = (tLon - lon) * m * cosLat
+        val distM  = sqrt(dLat * dLat + dLon * dLon)
+        val label  = if (distM >= 1000) "%.2f km".format(distM / 1000.0)
+                     else "%.0f m".format(distM)
+
+        // Place label near the GPS dot (80 px along the line toward target)
+        val ldx = tScr[0] - gpsSrc[0]
+        val ldy = tScr[1] - gpsSrc[1]
+        val lineDist = sqrt(ldx * ldx + ldy * ldy)
+        val offset = 80f
+        val lx: Float; val ly: Float
+        if (lineDist > 0.001f) {
+            lx = gpsSrc[0] + ldx / lineDist * offset
+            ly = gpsSrc[1] + ldy / lineDist * offset
+        } else {
+            lx = gpsSrc[0]; ly = gpsSrc[1] - offset
+        }
+        val bounds = Rect()
+        targetLabelPaint.getTextBounds(label, 0, label.length, bounds)
+        val pad = 12f
+        canvas.drawRoundRect(
+            lx - bounds.width() / 2f - pad, ly - bounds.height() - pad,
+            lx + bounds.width() / 2f + pad, ly + pad,
+            8f, 8f, targetLabelBgPaint
+        )
+        canvas.drawText(label, lx - bounds.width() / 2f, ly, targetLabelPaint)
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

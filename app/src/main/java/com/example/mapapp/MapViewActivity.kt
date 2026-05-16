@@ -9,6 +9,8 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
+import com.example.mapapp.PdfReader
+import java.io.File
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -39,6 +41,10 @@ class MapViewActivity : AppCompatActivity() {
 
     // ── Walk mode ─────────────────────────────────────────────────────────────
     private var isWalkMode = false
+
+    // ── Navigation target (survives config changes) ───────────────────────────
+    private var savedTargetLat: Double? = null
+    private var savedTargetLon: Double? = null
 
     // ── Own GPS (used when not recording) ─────────────────────────────────────
     private lateinit var fusedClient: FusedLocationProviderClient
@@ -172,6 +178,8 @@ class MapViewActivity : AppCompatActivity() {
      */
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        savedTargetLat = mapView.getTargetCoords()?.first
+        savedTargetLon = mapView.getTargetCoords()?.second
         setContentView(R.layout.activity_map_view)
         bindViews()
 
@@ -182,8 +190,10 @@ class MapViewActivity : AppCompatActivity() {
         updateRecordButton()
         updateWalkButton()
 
-        // Re-attach walk mode to the new mapView instance
+        // Re-attach walk mode and navigation target to the new mapView instance
         mapView.walkMode = isWalkMode
+        val tLat = savedTargetLat; val tLon = savedTargetLon
+        if (tLat != null && tLon != null) mapView.setTargetCoords(tLat, tLon)
 
         // Re-wire click listeners to new button instances
         btnAddPoint.setOnClickListener {
@@ -260,7 +270,12 @@ class MapViewActivity : AppCompatActivity() {
             finish(); return false
         }
 
-        val bitmap = BitmapFactory.decodeFile(session.photoPath) ?: run {
+        val photoFile = File(session.photoPath)
+        val bitmap = if (session.isPdf) {
+            PdfReader.readFirstPage(photoFile, maxWidth = 4096, maxHeight = 4096)
+        } else {
+            BitmapFactory.decodeFile(session.photoPath)
+        } ?: run {
             Toast.makeText(this, "Map image not found", Toast.LENGTH_LONG).show()
             finish(); return false
         }

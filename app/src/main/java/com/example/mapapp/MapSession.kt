@@ -26,6 +26,7 @@ data class MapSession(
     val id:                 String,
     val name:               String,
     val photoPath:          String,
+    val isPdf:              Boolean = false,
     val calibrationPoints:  MutableList<CalibrationPoint>,
     val tracks:             MutableList<MutableList<TrackPoint>> = mutableListOf(),
     val createdAt:          Long = System.currentTimeMillis()
@@ -35,6 +36,12 @@ data class MapSession(
 
     /** Build a GeoTransform from current calibration points. Only call when isCalibrated(). */
     fun buildTransform(): GeoTransform = GeoTransform(calibrationPoints)
+
+    /** Returns the appropriate file extension for cleanup */
+    fun getFileExtension(): String {
+        val ext = photoPath.substringAfterLast('.')
+        return if (isPdf) "pdf" else ext.ifEmpty { "jpg" }
+    }
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -52,6 +59,7 @@ object SessionRepository {
             put("id",        session.id)
             put("name",      session.name)
             put("photoPath", session.photoPath)
+            put("isPdf",     session.isPdf)
             put("createdAt", session.createdAt)
             put("calibrationPoints", JSONArray().also { arr ->
                 session.calibrationPoints.forEach { p ->
@@ -68,10 +76,10 @@ object SessionRepository {
                     tracksArr.put(JSONArray().also { trackArr ->
                         track.forEach { pt ->
                             trackArr.put(JSONObject().apply {
-                                put("lat", pt.latitude)
-                                put("lon", pt.longitude)
-                                put("ts",  pt.timestamp)
-                            })
+                                    put("lat", pt.latitude)
+                                    put("lon", pt.longitude)
+                                    put("ts",  pt.timestamp)
+                                })
                         }
                     })
                 }
@@ -85,7 +93,11 @@ object SessionRepository {
      * original file extension so a PNG stays a PNG, not a renamed JPEG.
      */
     fun copyPhotoIntoStorage(context: Context, sourceFile: File, sessionId: String): String {
-        val ext  = sourceFile.extension.lowercase().ifEmpty { "jpg" }
+        // Determine extension based on file type
+        val ext = when {
+            sourceFile.name.lowercase().endsWith(".pdf") -> "pdf"
+            else -> sourceFile.extension.lowercase().ifEmpty { "jpg" }
+        }
         val dest = File(mapsDir(context), "$sessionId.$ext")
         sourceFile.copyTo(dest, overwrite = true)
         return dest.absolutePath
@@ -140,6 +152,7 @@ object SessionRepository {
             id                = json.getString("id"),
             name              = json.getString("name"),
             photoPath         = json.getString("photoPath"),
+            isPdf             = json.optBoolean("isPdf", false),
             calibrationPoints = points.toMutableList(),
             tracks            = tracks,
             createdAt         = json.getLong("createdAt")

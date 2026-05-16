@@ -7,6 +7,8 @@ import android.content.res.Configuration
 import android.graphics.*
 import android.os.Bundle
 import android.os.Looper
+import android.os.ParcelFileDescriptor
+import com.example.mapapp.PdfReader
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.widget.*
@@ -23,6 +25,7 @@ class CalibrationActivity : AppCompatActivity() {
         const val EXTRA_IMAGE_PATH    = "image_path"
         const val EXTRA_SESSION_ID    = "session_id"
         const val EXTRA_MATRIX_VALUES = "matrix_values"
+        const val EXTRA_IS_PDF        = "is_pdf"
 
         private const val KEY_STEP              = "step"
         private const val KEY_PENDING_LAT       = "pending_lat"
@@ -42,7 +45,7 @@ class CalibrationActivity : AppCompatActivity() {
     private lateinit var btnRemovePoint: Button
 
     // ── Map state ─────────────────────────────────────────────────────────────
-    private lateinit var originalBitmap: Bitmap
+    private var originalBitmap: Bitmap? = null
     private var session:       MapSession? = null
     private var isImproveMode  = false
     private var step           = 1
@@ -87,18 +90,59 @@ class CalibrationActivity : AppCompatActivity() {
         setContentView(R.layout.activity_calibration)
         bindViews()
 
+        fusedClient = LocationServices.getFusedLocationProviderClient(this)
+
         val sessionId = intent.getStringExtra(EXTRA_SESSION_ID)
-        if (sessionId != null) {
-            isImproveMode = true
-            session = SessionRepository.load(this, sessionId) ?: run {
-                Toast.makeText(this, "Session not found", Toast.LENGTH_LONG).show()
-                finish(); return
+        val isPdfFromIntent = intent.getBooleanExtra(EXTRA_IS_PDF, false)
+        
+        imageView.post {
+            if (sessionId != null) {
+                isImproveMode = true
+                session = SessionRepository.load(this, sessionId) ?: run {
+                    Toast.makeText(this, "Session not found", Toast.LENGTH_LONG).show()
+                    finish(); return@post
+                }
+                val isPdf = session!!.isPdf || session!!.photoPath.lowercase().endsWith(".pdf")
+                if (isPdf) {
+                    originalBitmap = PdfReader.readFirstPage(
+                        File(session!!.photoPath),
+                        maxWidth = imageView.width * 2,
+                        maxHeight = imageView.height * 2
+                    ) ?: run {
+                        Toast.makeText(this, "Invalid PDF file", Toast.LENGTH_LONG).show()
+                        finish(); return@post
+                    }
+                } else {
+                    originalBitmap = BitmapFactory.decodeFile(session!!.photoPath) ?: run {
+                        Toast.makeText(this, "Invalid image file", Toast.LENGTH_LONG).show()
+                        finish(); return@post
+                    }
+                }
+            } else {
+                if (isPdfFromIntent) {
+                    originalBitmap = PdfReader.readFirstPage(
+                        File(intent.getStringExtra(EXTRA_IMAGE_PATH) ?: run { finish(); return@post }),
+                        maxWidth = imageView.width * 2,
+                        maxHeight = imageView.height * 2
+                    ) ?: run { finish(); return@post }
+                } else {
+                    val path = intent.getStringExtra(EXTRA_IMAGE_PATH) ?: run { finish(); return@post }
+                    originalBitmap = BitmapFactory.decodeFile(path) ?: run {
+                        Toast.makeText(this, "Invalid image file", Toast.LENGTH_LONG).show()
+                        finish(); return@post
+                    }
+                }
             }
-            originalBitmap = BitmapFactory.decodeFile(session!!.photoPath)
-        } else {
-            originalBitmap = BitmapFactory.decodeFile(
-                intent.getStringExtra(EXTRA_IMAGE_PATH) ?: run { finish(); return }
-            )
+
+            // Move the logic that depends on originalBitmap here
+            setupGestures()
+            imageView.scaleType = ImageView.ScaleType.MATRIX
+            imageView.setOnTouchListener { _, event ->
+                scaleDetector.onTouchEvent(event)
+                handleTouch(event); true
+            }
+            showStep(step)
+            redrawMarkers()
         }
 
         // Restore state after config change / process recreation
@@ -115,25 +159,16 @@ class CalibrationActivity : AppCompatActivity() {
             savedInstanceState.getFloatArray(KEY_MATRIX)?.let { viewMatrix.setValues(it) }
         }
 
-        setupGestures()
-        imageView.scaleType = ImageView.ScaleType.MATRIX
-        imageView.setOnTouchListener { _, event ->
-            scaleDetector.onTouchEvent(event)
-            handleTouch(event); true
-        }
         btnConfirm.setOnClickListener     { confirmPoint() }
         btnConfirm.isEnabled = false
         btnRemovePoint.setOnClickListener { showRemovePointDialog() }
 
-        fusedClient = LocationServices.getFusedLocationProviderClient(this)
         if (hasLocationPermission()) startGps()
         else {
             tvGpsStatus.text = "Location permission not granted"
             tvAccuracy.text  = "Go back and allow location"
             tvAccuracy.setTextColor(0xFFEF5350.toInt())
         }
-
-        showStep(step)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -171,12 +206,9 @@ class CalibrationActivity : AppCompatActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus || imageView.width == 0) return
-        val vals = FloatArray(9); viewMatrix.getValues(vals)
-        val isIdentity = vals[Matrix.MSCALE_X] == 0f && vals[Matrix.MSCALE_Y] == 0f
-        // Restore passed matrix (from MapViewActivity) or fit to view
         val passed = intent.getFloatArrayExtra(EXTRA_MATRIX_VALUES)
         when {
-            !isIdentity -> applyMatrix()               // already set (config change)
+            !viewMatrix.isIdentity -> applyMatrix()    // already set (config change or saved state)
             passed != null -> { viewMatrix.setValues(passed); applyMatrix() }
             else -> fitImageToView()
         }
@@ -184,7 +216,9 @@ class CalibrationActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (hasLocationPermission()) fusedClient.removeLocationUpdates(locationCallback)
+        if (::fusedClient.isInitialized && hasLocationPermission()) {
+            fusedClient.removeLocationUpdates(locationCallback)
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -264,11 +298,12 @@ class CalibrationActivity : AppCompatActivity() {
     //  Tap
     // ─────────────────────────────────────────────────────────────────────────
     private fun handleTap(screenX: Float, screenY: Float) {
+        val bmp = originalBitmap ?: return
         val pts = floatArrayOf(screenX, screenY)
         inverseMatrix.mapPoints(pts)
         tapPoint = PointF(
-            pts[0].coerceIn(0f, originalBitmap.width  - 1f),
-            pts[1].coerceIn(0f, originalBitmap.height - 1f)
+            pts[0].coerceIn(0f, bmp.width  - 1f),
+            pts[1].coerceIn(0f, bmp.height - 1f)
         )
         redrawMarkers()
         btnConfirm.isEnabled = true
@@ -409,10 +444,11 @@ class CalibrationActivity : AppCompatActivity() {
 
     private fun createAndOpenSession(points: List<CalibrationPoint>, name: String) {
         val id         = SessionRepository.newId()
+        val isPdf      = intent.getBooleanExtra(EXTRA_IS_PDF, false)
         val sourceFile = File(intent.getStringExtra(EXTRA_IMAGE_PATH)!!)
         val photoPath  = SessionRepository.copyPhotoIntoStorage(this, sourceFile, id)
         val newSession = MapSession(
-            id = id, name = name, photoPath = photoPath,
+            id = id, name = name, photoPath = photoPath, isPdf = isPdf,
             calibrationPoints = points.toMutableList()
         )
         SessionRepository.save(this, newSession)
@@ -447,7 +483,8 @@ class CalibrationActivity : AppCompatActivity() {
     }
 
     private fun redrawMarkers() {
-        val bmp    = originalBitmap.copy(Bitmap.Config.ARGB_8888, true)
+        val baseBmp = originalBitmap ?: return
+        val bmp    = baseBmp.copy(Bitmap.Config.ARGB_8888, true)
         val canvas = Canvas(bmp)
         val paint  = Paint(Paint.ANTI_ALIAS_FLAG)
         val scale  = currentViewScale()
@@ -491,14 +528,15 @@ class CalibrationActivity : AppCompatActivity() {
     }
 
     private fun fitImageToView() {
+        val bmp = originalBitmap ?: return
         if (imageView.width == 0) return
-        val s = minOf(imageView.width.toFloat()  / originalBitmap.width,
-                      imageView.height.toFloat() / originalBitmap.height)
+        val s = minOf(imageView.width.toFloat()  / bmp.width,
+                      imageView.height.toFloat() / bmp.height)
         viewMatrix.reset()
         viewMatrix.postScale(s, s)
         viewMatrix.postTranslate(
-            (imageView.width  - originalBitmap.width  * s) / 2f,
-            (imageView.height - originalBitmap.height * s) / 2f)
+            (imageView.width  - bmp.width  * s) / 2f,
+            (imageView.height - bmp.height * s) / 2f)
         applyMatrix()
     }
 

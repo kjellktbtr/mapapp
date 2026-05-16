@@ -64,11 +64,27 @@ class MainActivity : AppCompatActivity() {
             openCalibration(tmp)
         }
 
+    private val requestLocationForPdf =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) pickPdf.launch("application/pdf")
+            else Toast.makeText(this, "Location permission required", Toast.LENGTH_LONG).show()
+        }
+
+    private val pickPdf =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val mimeType = contentResolver.getType(uri) ?: "application/pdf"
+            val tmp = File(externalCacheDir, "pdf_map_${System.currentTimeMillis()}.pdf")
+            contentResolver.openInputStream(uri)?.use { it.copyTo(tmp.outputStream()) }
+            openCalibrationPdf(tmp)
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         findViewById<Button>(R.id.btnCamera).setOnClickListener  { checkPermissionsAndLaunchCamera() }
         findViewById<Button>(R.id.btnGallery).setOnClickListener { checkLocationThenGallery() }
+        findViewById<Button>(R.id.btnPdf).setOnClickListener    { checkLocationThenPdf() }
         findViewById<Button>(R.id.btnLoadSession).setOnClickListener { showSessionPicker() }
     }
 
@@ -98,9 +114,22 @@ class MainActivity : AppCompatActivity() {
         else requestLocationForGallery.launch(Manifest.permission.ACCESS_FINE_LOCATION)
     }
 
+    private fun checkLocationThenPdf() {
+        if (hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) pickPdf.launch("application/pdf")
+        else requestLocationForPdf.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+
     private fun openCalibration(imageFile: File) {
         startActivity(Intent(this, CalibrationActivity::class.java).apply {
             putExtra(CalibrationActivity.EXTRA_IMAGE_PATH, imageFile.absolutePath)
+        })
+    }
+
+    // New PDF calibration entry point
+    private fun openCalibrationPdf(imageFile: File) {
+        startActivity(Intent(this, CalibrationActivity::class.java).apply {
+            putExtra(CalibrationActivity.EXTRA_IMAGE_PATH, imageFile.absolutePath)
+            putExtra(CalibrationActivity.EXTRA_IS_PDF, true)
         })
     }
 

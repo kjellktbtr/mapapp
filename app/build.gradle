@@ -44,4 +44,7 @@ dependencies {
     // Lifecycle (for coroutines + viewmodel)
     implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.7.0'
     implementation 'androidx.activity:activity-ktx:1.8.2'
+
+    // PDF support for map scans
+    implementation 'com.github.mhiew:android-pdf-viewer:3.2.0-beta.3'
 }
