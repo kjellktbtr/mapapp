@@ -7,6 +7,13 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
+/** A navigation waypoint stored in GPS coordinates. */
+data class WaypointPoint(
+    val latitude:  Double,
+    val longitude: Double,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
 /** A single GPS fix recorded as part of a track. */
 data class TrackPoint(
     val latitude:  Double,
@@ -29,6 +36,7 @@ data class MapSession(
     val isPdf:              Boolean = false,
     val calibrationPoints:  MutableList<CalibrationPoint>,
     val tracks:             MutableList<MutableList<TrackPoint>> = mutableListOf(),
+    val waypoints:          MutableList<WaypointPoint> = mutableListOf(),
     val createdAt:          Long = System.currentTimeMillis()
 ) {
     /** Returns true when we have enough calibration data to navigate. */
@@ -68,6 +76,16 @@ object SessionRepository {
                         put("pixelY",    p.pixelY)
                         put("latitude",  p.latitude)
                         put("longitude", p.longitude)
+                        put("ts",        p.timestamp)
+                    })
+                }
+            })
+            put("waypoints", JSONArray().also { arr ->
+                session.waypoints.forEach { w ->
+                    arr.put(JSONObject().apply {
+                        put("lat", w.latitude)
+                        put("lon", w.longitude)
+                        put("ts",  w.timestamp)
                     })
                 }
             })
@@ -132,9 +150,15 @@ object SessionRepository {
                 pixelX    = p.getDouble("pixelX").toFloat(),
                 pixelY    = p.getDouble("pixelY").toFloat(),
                 latitude  = p.getDouble("latitude"),
-                longitude = p.getDouble("longitude")
+                longitude = p.getDouble("longitude"),
+                timestamp = p.optLong("ts", 0L)
             )
         }
+        val waypointsJson = json.optJSONArray("waypoints") ?: JSONArray()
+        val waypoints = (0 until waypointsJson.length()).map { i ->
+            val w = waypointsJson.getJSONObject(i)
+            WaypointPoint(w.getDouble("lat"), w.getDouble("lon"), w.optLong("ts", 0L))
+        }.toMutableList()
         val tracksJson = json.optJSONArray("tracks") ?: JSONArray()
         val tracks: MutableList<MutableList<TrackPoint>> = (0 until tracksJson.length()).map { i ->
             val trackJson = tracksJson.getJSONArray(i)
@@ -155,6 +179,7 @@ object SessionRepository {
             isPdf             = json.optBoolean("isPdf", false),
             calibrationPoints = points.toMutableList(),
             tracks            = tracks,
+            waypoints         = waypoints,
             createdAt         = json.getLong("createdAt")
         )
     }.getOrNull()

@@ -3,10 +3,11 @@ package com.example.mapapp
 import kotlin.math.*
 
 data class CalibrationPoint(
-    val pixelX: Float,
-    val pixelY: Float,
-    val latitude: Double,
-    val longitude: Double
+    val pixelX:    Float,
+    val pixelY:    Float,
+    val latitude:  Double,
+    val longitude: Double,
+    val timestamp: Long = System.currentTimeMillis()
 ) : java.io.Serializable
 
 /**

@@ -42,9 +42,6 @@ class MapViewActivity : AppCompatActivity() {
     // ── Walk mode ─────────────────────────────────────────────────────────────
     private var isWalkMode = false
 
-    // ── Navigation target (survives config changes) ───────────────────────────
-    private var savedTargetLat: Double? = null
-    private var savedTargetLon: Double? = null
 
     // ── Own GPS (used when not recording) ─────────────────────────────────────
     private lateinit var fusedClient: FusedLocationProviderClient
@@ -58,7 +55,8 @@ class MapViewActivity : AppCompatActivity() {
         override fun onLocationResult(result: LocationResult) {
             val loc = result.lastLocation ?: return
             val bearing = if (loc.hasSpeed() && loc.speed > 0.5f) loc.bearing else Float.NaN
-            mapView.updateGpsPosition(loc.latitude, loc.longitude, bearing)
+            val speed   = if (loc.hasSpeed()) loc.speed else Float.NaN
+            mapView.updateGpsPosition(loc.latitude, loc.longitude, bearing, speed)
             tvCoords.text   = "%.6f°N   %.6f°E".format(loc.latitude, loc.longitude)
             tvAccuracy.text = "±%.0f m".format(loc.accuracy)
         }
@@ -94,8 +92,8 @@ class MapViewActivity : AppCompatActivity() {
                     android.util.Log.d("MapView", ">>> pendingBeginRecording is false, skipping beginRecording() <<<")
                 }
             }
-            recordingService!!.locationListener = { lat, lon, bearing ->
-                mapView.updateGpsPosition(lat, lon, bearing)
+            recordingService!!.locationListener = { lat, lon, bearing, speed ->
+                mapView.updateGpsPosition(lat, lon, bearing, speed)
                 tvCoords.text = "%.6f°N   %.6f°E".format(lat, lon)
                 val currentTrackSize = recordingService?.getTrack()?.size ?: 0
                 if (isRecording) {
@@ -178,8 +176,6 @@ class MapViewActivity : AppCompatActivity() {
      */
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        savedTargetLat = mapView.getTargetCoords()?.first
-        savedTargetLon = mapView.getTargetCoords()?.second
         setContentView(R.layout.activity_map_view)
         bindViews()
 
@@ -190,10 +186,8 @@ class MapViewActivity : AppCompatActivity() {
         updateRecordButton()
         updateWalkButton()
 
-        // Re-attach walk mode and navigation target to the new mapView instance
+        // Re-attach walk mode; waypoints are restored from session by loadSession()
         mapView.walkMode = isWalkMode
-        val tLat = savedTargetLat; val tLon = savedTargetLon
-        if (tLat != null && tLon != null) mapView.setTargetCoords(tLat, tLon)
 
         // Re-wire click listeners to new button instances
         btnAddPoint.setOnClickListener {
@@ -206,8 +200,8 @@ class MapViewActivity : AppCompatActivity() {
         btnWalk.setOnClickListener   { toggleWalkMode()  }
 
         // Re-wire service listener to new mapView instance
-        recordingService?.locationListener = { lat, lon, bearing ->
-            mapView.updateGpsPosition(lat, lon, bearing)
+        recordingService?.locationListener = { lat, lon, bearing, speed ->
+            mapView.updateGpsPosition(lat, lon, bearing, speed)
             tvCoords.text = "%.6f°N   %.6f°E".format(lat, lon)
             mapView.setLiveTrack(recordingService!!.getTrack())
         }
@@ -283,6 +277,12 @@ class MapViewActivity : AppCompatActivity() {
         val transform = session.buildTransform()
         mapView.setMap(bitmap, transform)
         mapView.setSavedTracks(session.tracks)
+        mapView.setWaypoints(session.waypoints.toList())
+        mapView.onWaypointsChanged = { list ->
+            session.waypoints.clear()
+            session.waypoints.addAll(list)
+            SessionRepository.save(this, session)
+        }
 
         val n = session.calibrationPoints.size
         tvCalibInfo.text = if (n == 2) "$n pts"

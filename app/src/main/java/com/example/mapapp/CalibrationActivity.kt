@@ -32,6 +32,7 @@ class CalibrationActivity : AppCompatActivity() {
         private const val KEY_PENDING_LON       = "pending_lon"
         private const val KEY_PENDING_PIX_X     = "pending_pix_x"
         private const val KEY_PENDING_PIX_Y     = "pending_pix_y"
+        private const val KEY_PENDING_TS        = "pending_ts"
         private const val KEY_HAS_PENDING       = "has_pending"
         private const val KEY_MATRIX            = "view_matrix"
     }
@@ -153,7 +154,8 @@ class CalibrationActivity : AppCompatActivity() {
                     pixelX    = savedInstanceState.getFloat(KEY_PENDING_PIX_X),
                     pixelY    = savedInstanceState.getFloat(KEY_PENDING_PIX_Y),
                     latitude  = savedInstanceState.getDouble(KEY_PENDING_LAT),
-                    longitude = savedInstanceState.getDouble(KEY_PENDING_LON)
+                    longitude = savedInstanceState.getDouble(KEY_PENDING_LON),
+                    timestamp = savedInstanceState.getLong(KEY_PENDING_TS, System.currentTimeMillis())
                 )
             }
             savedInstanceState.getFloatArray(KEY_MATRIX)?.let { viewMatrix.setValues(it) }
@@ -180,6 +182,7 @@ class CalibrationActivity : AppCompatActivity() {
             outState.putFloat(KEY_PENDING_PIX_Y,   it.pixelY)
             outState.putDouble(KEY_PENDING_LAT,    it.latitude)
             outState.putDouble(KEY_PENDING_LON,    it.longitude)
+            outState.putLong(KEY_PENDING_TS,       it.timestamp)
         } ?: outState.putBoolean(KEY_HAS_PENDING, false)
         outState.putFloatArray(KEY_MATRIX, FloatArray(9).also { viewMatrix.getValues(it) })
     }
@@ -338,7 +341,7 @@ class CalibrationActivity : AppCompatActivity() {
             ?: return Toast.makeText(this, "Trykk på kartet først", Toast.LENGTH_SHORT).show()
         val gps = currentGps
             ?: return Toast.makeText(this, "Venter på GPS…", Toast.LENGTH_SHORT).show()
-        val cp = CalibrationPoint(tap.x, tap.y, gps.first, gps.second)
+        val cp = CalibrationPoint(tap.x, tap.y, gps.first, gps.second, System.currentTimeMillis())
 
         when {
             isImproveMode -> {

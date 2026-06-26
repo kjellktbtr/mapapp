@@ -50,9 +50,11 @@ class TrackRecordingService : Service() {
 
     var latestBearing: Float = Float.NaN
         private set
+    var latestSpeed: Float = Float.NaN
+        private set
 
     /** Callback for every GPS fix (forwarded to Activity for live dot). */
-    var locationListener: ((lat: Double, lon: Double, bearing: Float) -> Unit)? = null
+    var locationListener: ((lat: Double, lon: Double, bearing: Float, speed: Float) -> Unit)? = null
 
     // ── GPS ───────────────────────────────────────────────────────────────────
     private lateinit var fusedClient: FusedLocationProviderClient
@@ -65,12 +67,13 @@ class TrackRecordingService : Service() {
         override fun onLocationResult(result: LocationResult) {
             val loc = result.lastLocation ?: return
             latestBearing = if (loc.hasSpeed() && loc.speed > 0.5f) loc.bearing else Float.NaN
+            latestSpeed   = if (loc.hasSpeed()) loc.speed else Float.NaN
 
             android.util.Log.d("TrackRecSvc", "LOCATION UPDATE: lat=$loc.latitude, lon=$loc.longitude, acc=${loc.accuracy}m, speed=${loc.speed} m/s, bearing=${loc.bearing}")
             android.util.Log.d("TrackRecSvc", "  isRecording=$isRecording, shouldAccept=${shouldAccept(loc)}, lastAccepted=$lastAccepted")
 
             // Always forward to Activity for live dot / walk mode
-            locationListener?.invoke(loc.latitude, loc.longitude, latestBearing)
+            locationListener?.invoke(loc.latitude, loc.longitude, latestBearing, latestSpeed)
 
             // Only store a track point if the user has explicitly started recording
             // AND the fix passes the quality filter

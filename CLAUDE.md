@@ -89,6 +89,8 @@ The project uses `gradlew` (Unix) and `gradlew.bat` (Windows) in the root.
 
 ## Key Implementation Details
 
+When changes are done, evalulate if it should be added to this section of the documentation.
+
 ### GeoTransform Math
 
 **Model**: Converts between map-image pixels and GPS coordinates:
