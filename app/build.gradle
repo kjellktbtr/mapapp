@@ -57,16 +57,23 @@ def genBuildInfo = tasks.register("generateBuildInfo") {
                         .start()
                 def out = p.inputStream.text.trim()
                 p.waitFor()
-                out.isEmpty() ? "unknown" : out
+                out
             } catch (Exception ignored) {
-                "unknown"
+                // null, NOT "": an empty string is a perfectly good answer here --
+                // `git status --porcelain` prints nothing when the tree is clean, so
+                // using "" as the failure sentinel made every clean build report
+                // "unknown" instead of "clean".
+                null
             }
         }
 
-        def stamp = new Date().format("yyyy-MM-dd HH:mm:ss")
-        def sha   = run(["git", "rev-parse", "--short", "HEAD"])
-        def dirty = run(["git", "status", "--porcelain"])
-        def state = dirty == "unknown" ? "unknown" : (dirty.isEmpty() ? "clean" : "dirty")
+        def stamp     = new Date().format("yyyy-MM-dd HH:mm:ss")
+        def shaRaw    = run(["git", "rev-parse", "--short", "HEAD"])
+        def statusRaw = run(["git", "status", "--porcelain"])
+        // Groovy truthiness: null and "" are both falsy, so a failed rev-parse and an
+        // empty one both fall back to "unknown".
+        def sha   = shaRaw ?: "unknown"
+        def state = statusRaw == null ? "unknown" : (statusRaw.isEmpty() ? "clean" : "dirty")
         // esc() escapes for both XML and Android string resources; the newlines in
         // build_info_full are emitted as the two characters backslash+n so that
         // aapt turns them into real line breaks while the XML stays single-line.
