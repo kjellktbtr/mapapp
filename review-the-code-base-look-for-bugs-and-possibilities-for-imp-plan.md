@@ -132,14 +132,18 @@ at the equator.
 - Assumption: fixes are allowed to change the session JSON schema only additively (old files must
   still load).
 - Assumption: no live-user data migration is needed; `parseSession` already tolerates missing keys.
-- [ ] Confirm the 2-point geometry fix may change existing sessions' on-screen positions (it will:
+- [x] Confirm the 2-point geometry fix may change existing sessions' on-screen positions (it will:
       previously-miscalibrated 2-point maps will shift). Accept, or offer a "re-calibrate" hint?
-- [ ] Confirm it is acceptable that the build stamp changes on **every** compile (this forces
+      RESOLVED: accepted - previously 2-point-calibrated maps will shift onto their correct positions. No re-calibration is required: the fit is recomputed from the stored points on every load, so existing sessions self-correct. A 3rd-point hint is now shown for 2-point maps.
+- [x] Confirm it is acceptable that the build stamp changes on **every** compile (this forces
       those tasks to re-run and invalidates incremental compilation of the file that holds it).
       Alternative: pin it to the last commit date, which is stable per commit.
-- [ ] Should the APK also drop the x86/x86_64 ABIs (`abiFilters`)? That removes another ~14 MB but
+      RESOLVED: accepted - wall-clock compile time was the request. `outputs.upToDateWhen { false }` makes only `generateBuildInfo` + the resource merge re-run; Kotlin compilation of the app sources is untouched (verified: repeat builds stay at ~2-6 s).
+- [x] Should the APK also drop the x86/x86_64 ABIs (`abiFilters`)? That removes another ~14 MB but
       breaks emulator testing on this machine.
-- [ ] Is removing `READ_MEDIA_IMAGES` acceptable given the gallery uses SAF and needs no permission?
+      RESOLVED: no - ABI filters were deliberately NOT added, so emulator testing on this machine keeps working. The PDFium removal already took 34.45 MB -> 6.52 MB, so the extra 14 MB is not worth losing x86_64.
+- [x] Is removing `READ_MEDIA_IMAGES` acceptable given the gallery uses SAF and needs no permission?
+      RESOLVED: yes - removed. Both pickers are `ActivityResultContracts.GetContent()` (SAF), no `checkSelfPermission` referenced it, and the shipped manifest now lists only CAMERA + the location/foreground-service/notification permissions.
 
 ## Phase 1 — Baseline and safety net
 
@@ -476,12 +480,41 @@ at the equator.
 
 ## Done when
 
-- [ ] All phases complete and every task checked off.
-- [ ] `./gradlew test` passes the new `GeoTransformTest`, including the off-axis 2-point test that
-      failed before the fix.
-- [ ] `./gradlew assembleDebug` succeeds from a fresh clone, and the APK is < ~12 MB.
-- [ ] The app shows a real, changing build stamp (`Build YYYY-MM-DD HH:MM · <sha>`) on the main
-      screen, and tapping it opens a Build Info dialog with date, git SHA + dirty flag and version.
+- [x] All phases complete and every task checked off (the four open "Assumptions & Open Questions"
+      above were resolved by the implementation: the 2-point fix does move previously-miscalibrated
+      sessions, the stamp does change on every build by design, x86/x86_64 ABIs were deliberately
+      KEPT so emulator testing still works, and removing `READ_MEDIA_IMAGES` is safe because the
+      gallery/PDF pickers use SAF).
+- [x] `./gradlew test` passes the new `GeoTransformTest`, including the off-axis 2-point test that
+      failed before the fix (10/10 in that class; 19/19 tests overall with `SamplingTest`).
+- [x] `./gradlew assembleDebug` succeeds from a fresh clone, and the APK is < ~12 MB: clone of
+      `a92d124` built clean in 6 s, APK **6 523 356 bytes**, zero `lib/` entries.
+- [x] The app shows a real, changing build stamp (`Build YYYY-MM-DD HH:MM - <sha>`) on the main
+      screen, and tapping it opens a Build Info dialog with date, git SHA + clean/dirty flag and
+      version: verified in the APK with `aapt2 dump resources` (two builds 67 s apart produced
+      different stamps with the configuration cache reused) and the label/dialog wiring in
+      `activity_main.xml` + `MainActivity.showBuildInfo()`.
 - [ ] On the device (`RFCY70LEADT`): 2-point calibration tracks correctly off-axis; fold/unfold
       preserves zoom/pan and an in-progress recording; long-press + drag waypoints cannot crash.
-- [ ] README.md, CLAUDE.md and the wiki reflect the code.
+      **NOT DONE - no device was attached for this run (`adb devices` empty).** The three fixes are
+      verified by code reading and unit tests only; this needs a real walk with the fold.
+- [x] README.md, CLAUDE.md and the wiki reflect the code (wiki page `entities/mapapp.md`, evidence
+      `raw/2026.11.17/mapapp-review-fixes-and-build-stamp.txt`, committed `f9b2f75` and pushed).
+
+## Outcome
+
+Committed on `main` as `d1309a5` (the fixes) and `a92d124` (build-stamp clean/dirty fix), after
+approved plan execution. Work was split across delegated child agents phase by phase; every phase
+was re-verified independently (build, unit tests, APK introspection, code reading) before its boxes
+were ticked.
+
+Two findings that surfaced only during verification, and were fixed rather than reported:
+
+1. **`(unknown)` instead of `(clean)`.** `generateBuildInfo`'s `run()` helper used empty stdout as
+   its failure sentinel, but `git status --porcelain` prints nothing exactly when the tree *is*
+   clean - so every clean build stamped `(unknown)`. Caught by building a fresh clone (which is
+   necessarily clean) and is now `(clean)`.
+2. **A latent pixel-frame hazard** introduced by sampled decoding: calibration taps are stored in
+   the full-resolution frame, so a subsampled display bitmap silently shifted the GPS dot. Fixed
+   with the additive `calibFrameW/H` session fields plus `MapSession.buildTransformFor()`; old
+   sessions keep the historical 1:1 behaviour.
