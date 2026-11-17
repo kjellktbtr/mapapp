@@ -21,12 +21,14 @@ MainActivity ──→ CalibrationActivity ──→ MapViewActivity
 | Component | Responsibility |
 |-----------|----------------|
 | **MainActivity** | Entry point, session picker, camera/gallery capture |
-| **CalibrationActivity** | Tap-to-calibrate with zoom/pan/rotate, handles 2-point similarity or N-point least-squares fitting |
+| **CalibrationActivity** | Tap-to-calibrate with zoom/pan/rotate; builds the transform with 2-point metric-frame similarity or N-point least-squares fitting |
 | **MapViewActivity** | Main navigation screen, track recording toggle, walk mode, owns GPS updates |
 | **MapOverlayView** | Custom View drawing map, GPS dot, tracks; handles gestures (zoom, pan, rotate) |
-| **TrackRecordingService** | Foreground service for GPS when screen is off; recording gate prevents accumulation |
-| **GeoTransform** | Pixel ↔ GPS coordinate conversion; least-squares fitting |
-| **MapSession** | Session data model (calibration points + tracks) |
+| **TrackRecordingService** | Foreground service for GPS when screen is off; recording gate prevents accumulation, 20-point progress callback persists a live track |
+| **GeoTransform** | Pixel ↔ GPS coordinate conversion; metric-frame similarity (2 pts) and affine least squares (3+ pts) |
+| **BitmapLoader** | Bounded (`inSampleSize`) and full decode of map images; keeps calibration pixels in the full-resolution frame |
+| **BuildInfo** | Reads the build stamp `generateBuildInfo` writes into the generated string resources |
+| **MapSession** | Session model (calibration points, waypoints, tracks, calibration pixel frame) + `SessionRepository` JSON persistence and photo copying |
 
 ### Critical Design Patterns
 
@@ -52,6 +54,24 @@ Service running + isRecording=true   → GPS dot + track points accumulated
 The Activity calls:
 - `beginRecording()` — opens the gate, clears old points
 - `endRecording()` — closes the gate, returns finished track
+- `isRecording()` - tells "just started" from "re-bound to a live recording"
+
+**`pendingStart`**: `doStartRecording()` sets it *before* `bindService()`, because
+`recordingService` is still null then. `onServiceConnected()` opens the gate only when
+`pendingStart` is set (or when the activity was recreated before the callback ran: `isRecording &&
+!service.isRecording() && service.getTrack().isEmpty()`). A re-bind - fold/unfold, returning from
+calibration - must never call `beginRecording()`, which would clear the recorded points.
+
+**Crash safety**: the service invokes `onTrackProgress(points)` every `PROGRESS_EVERY_POINTS`
+(20) stored points, i.e. roughly every 30-60 s of walking. `MapViewActivity` copies the snapshot
+into the live track *inside* the session, so every write path (progress, debounced waypoint save,
+final save) persists it; a killed process or flat battery therefore costs at most ~half a minute
+of track, not the whole recording.
+
+**Exit prompt**: while recording, `exitWhileRecordingCallback` (an `OnBackPressedCallback`)
+intercepts back and offers **Stop & save** / **Keep recording**; it is enabled only while
+`isRecording`, so back navigation is untouched otherwise. The service keeps collecting either
+way, and the notification re-opens the map.
 
 #### 3. Matrix State Persistence
 
@@ -70,7 +90,7 @@ The project uses `gradlew` (Unix) and `gradlew.bat` (Windows) in the root.
 # Build debug APK
 ./gradlew assembleDebug
 
-# Run all tests (none present in this project)
+# Run the JVM unit tests (GeoTransformTest, SamplingTest)
 ./gradlew test
 
 # Clean and rebuild
@@ -99,13 +119,53 @@ longitude = a·px + b·py + c
 latitude  = d·px + e·py + f
 ```
 
-**2-point fit**: Similarity transform (rotation + Y-axis reflection)
-- Reflection required because pixel-Y goes DOWN while latitude goes UP
-- Form: `e = -a, d = b`
+`a`, `b` are degrees of longitude per pixel, `d`, `e` degrees of latitude per pixel, `c`, `f`
+are degrees (the origin offset). This is the model `pixelToGps()` implements:
+`Pair(d*px + e*py + f, a*px + b*py + c)`.
 
-**3+ points**: Full affine least-squares via Gaussian elimination
+**2-point fit**: similarity transform (rotation + scale + Y-axis reflection), fitted in a
+**local metric frame**, not in degrees:
 
-**Residual calculation**: RMS error in meters using 111,320 m/degree for latitude and longitude*cos(lat) for longitude.
+```
+M    = 111_320.0                                     // metres per degree of latitude
+lat0 = (lat1 + lat2) / 2
+k    = cos(lat0)                                     // metres per degree of longitude / M
+dX   = (lon2 - lon1) * M * k                         // metres east
+dY   = (lat2 - lat1) * M                             // metres north
+den  = dpx*dpx + dpy*dpy                             // pixel delta, dpx = px2-px1, ...
+alpha = (dX*dpx - dY*dpy) / den                      // scale term along the pixel direction
+beta  = (dY*dpx + dX*dpy) / den                      // rotation term
+
+a =  alpha / (M * k)      b = beta  / (M * k)        // degrees of longitude per pixel
+d =  beta  /  M           e = -alpha / M             // degrees of latitude per pixel
+c = lon1 - a*px1 - b*py1     f = lat1 - d*px1 - e*py1   // pin point 1
+```
+
+`e = -alpha/M` is where the Y reflection lives (pixel-Y goes DOWN, latitude goes UP).
+
+**Why a metric frame**: a one-pixel step covers the same ground distance in every direction on
+the photo, but one degree of longitude covers `M*cos(lat)` metres while one degree of latitude
+covers `M` metres. Fitting the rotation/scale directly on `(lat, lon)` - the old
+`e = -a, d = b` form - mixes those two length units, which is only a similarity transform where
+`cos(lat) == 1`, i.e. **at the equator**. At 60 degrees those coefficients are wrong by hundreds
+of metres a few hundred pixels off the calibration line. The metric-frame form degenerates to
+`e = -a, d = b` at the equator (`k == 1`), still passes exactly through both taps, and its
+residual is 0 for both points by construction - which is why the UI warns about the missing 3rd
+point instead of showing "±0.0 m".
+
+Two degenerate cases set `GeoTransform.degenerate`: coincident taps (`den <= 0`, no scale) and a
+singular affine solve.
+
+**3+ points**: full affine least-squares via Gaussian elimination with partial pivoting; the
+pivot floor is relative (`SINGULAR_PIVOT = 1e-12` times the matrix's largest entry, because the
+normal-equation entries scale with the square of the pixel coordinates). If the taps are
+collinear the solve returns null: `degenerate = true` and the 2-point metric-frame fit over the
+first two points is used instead. `gpsToPixel()` returns `(0, 0)` and sets `degenerate` rather
+than producing NaN/Infinity.
+
+**Residual calculation**: RMS error in metres using 111,320 m/degree for latitude and
+`111,320*cos(lat)` for longitude; `perPointResiduals` keeps the per-point errors (flagged HIGH
+above 20 m, `!` above 5 m in the Remove Point dialog).
 
 ### Walk Mode vs Normal Mode
 
@@ -128,7 +188,11 @@ bitmapPxPerMetre = 1 / transform.metersPerPixel(refLat)
 screenPxPerBitmapPx = currentScale
 strokePx = 1.0 * bitmapPxPerMetre * currentScale
 ```
-Clamped to minimum 10 screen pixels for visibility.
+Clamped to a minimum of `dp(10f)` (10 dp, i.e. the same physical minimum thickness on every
+device) so tracks stay visible when zoomed out. That floor is the only screen size in
+`drawTrack` and the only value converted to dp: the computed part is derived from the map's own
+metres-per-pixel and must stay in screen pixels. Both `maxOf(dp(10f), strokePx)` and the
+`mpp <= 0` branch use it.
 
 ---
 
@@ -142,22 +206,93 @@ Clamped to minimum 10 screen pixels for visibility.
 | `MapOverlayView.kt` | Custom drawing view, gesture handling |
 | `TrackRecordingService.kt` | Foreground GPS service |
 | `MapSession.kt` | Session model and JSON persistence |
-| `MainActivity.kt` | Entry point, session browser |
+| `MainActivity.kt` | Entry point, session browser, camera/gallery/PDF capture, Build Info dialog |
+| `BitmapLoader.kt` | `decodeFull` (calibration frame), `decodeSampled` + `inSampleSizeFor` (bounded decode) |
+| `BuildInfo.kt` | `short()`/`detail()` wrappers over the generated build-stamp strings |
+| `PdfReader.kt` | First PDF page -> Bitmap via `PdfRenderer` |
+| `app/src/test/java/com/example/mapapp/GeoTransformTest.kt` | JVM tests for the fits: exact 2-point at the equator, the off-axis lat-60 case, affine, collinear/coincident degeneracy |
+| `app/src/test/java/com/example/mapapp/SamplingTest.kt` | JVM tests for `inSampleSizeFor` and `MapSession.buildTransformFor` frame rescaling |
 
 ---
 
 ## Development Notes
 
+### Build Stamp (`generateBuildInfo`)
+
+`MainActivity` shows a one-line stamp (`Build yyyy-MM-dd HH:mm · <sha>`) that opens the **App
+Build** dialog; `MapViewActivity` repeats it in the title. Both read
+`R.string.build_info_short` / `build_info_full` via `BuildInfo`.
+
+The strings do not exist in `src/main/res`: the `generateBuildInfo` task in
+`app/build.gradle` writes `app/build/generated/buildinfo/res/values/build_info.xml`, and
+`android.sourceSets.main.res.srcDir(infoResRoot)` adds that directory as a normal resource
+source dir (`preBuild` and every `merge*Resources` depend on the task).
+
+Three rules make it correct under `org.gradle.configuration-cache=true`:
+
+1. **Stamp at execution time.** `def stamp = new Date()...` runs inside `doLast`. A
+   configuration-time `new Date()` (or `buildConfigField`/`resValue`) is frozen by the
+   configuration cache and would serve the first date forever.
+2. **Everything the action needs is captured at configuration time as plain serialisable
+   values** (`repoDir`, `infoValues`, `infoVersion`); touching `project`/`android` inside
+   `doLast` breaks configuration-cache reuse.
+3. **`outputs.upToDateWhen { false }`** - the task is never skipped, so every build re-stamps
+   the real time even when nothing else changed. That is intended: the stamp differs on every
+   build by design.
+
+`BuildConfig` is not generated (`buildFeatures.buildConfig` is off) and is not used anywhere;
+`TrackRecordingService` gates its per-fix debug logging on `Log.isLoggable(TAG, Log.DEBUG)`
+instead.
+
+### Density-Aware Drawing
+
+`MapOverlayView` captures `displayMetrics.density` once and expresses every UI size in dp via
+`dp(v) = v * density` - GPS dot radii, rings, halo, waypoint markers, hit radius, labels, dash
+pattern, track stroke floor. Before this, all sizes were raw pixels: comfortable on a 1x
+emulator, nearly invisible on a modern 2.75x phone. Sizes in bitmap pixels (the map frame) and in
+metres on the ground stay unconverted.
+
+### Zoom Clamping
+
+`fitBitmapToView()` records the fit-to-view scale as `minScale`, so zoom is always within
+`[minScale, minScale * MAX_ZOOM_FACTOR]` (`MAX_ZOOM_FACTOR = 40f`) in `MapOverlayView` and
+`CalibrationActivity`. Pinch clamps the resulting scale (not the raw gesture factor), and
+`restoreMatrixValues()` clamps a restored matrix rather than smuggling in an out-of-range zoom
+from a differently sized screen.
+
+### String Resources
+
+All user-facing text lives in `values/strings.xml`, with a Norwegian translation in
+`values-nb/strings.xml`. New strings go in both files (the build stamp strings are
+`translatable="false"` and exist only in the generated file). Status text built in code uses
+`getString(R.string...., args)`, never hardcoded English.
+
 ### GPS Accuracy Color Coding
+
+`MapOverlayView.setGpsAccuracy()` recolours the dot fill; the ring stays white and the halo blue.
+Before any accuracy figure arrives (or for NaN/negative) the fill is the neutral blue
+`0xFF2979FF` (`DOT_COLOR_UNKNOWN`).
+
 - < 10m: Green (0xFF66BB6A)
-- < 30m: Yellow (0xFFFFCA28)
+- < 30m: Amber (0xFFFFCA28)
 - ≥ 30m: Red (0xFFEF5350)
+
+The service's `locationListener` carries `loc.accuracy` as its 5th argument, and
+`updateGpsPosition(..., accuracy)` forwards it; `MapViewActivity`'s own GPS callback does the
+same, so the colour also updates when no recording is running.
 
 ### Permission Requirements
 - `ACCESS_FINE_LOCATION` — Essential for GPS
 - `FOREGROUND_SERVICE_LOCATION` — Keep GPS alive when screen off
 - `POST_NOTIFICATIONS` (Android 13+) — Service notification
-- `CAMERA` / `READ_MEDIA_IMAGES` — Photo capture
+- `CAMERA` - Photo capture
+- No storage/media permission: the gallery and PDF pickers use SAF (`ActivityResultContracts.GetContent()`), so `READ_MEDIA_IMAGES` is gone from the manifest
 
 ### Data Storage
-Sessions stored in: `getExternalFilesDir(null)/sessions/maps/` as JSON files
+- JSON per session: `getExternalFilesDir(null)/sessions/<id>.json`
+  (`MapSession`, calibration points, waypoints, tracks, `calibFrameW/H`)
+- Map image: `getExternalFilesDir(null)/sessions/maps/<id>.<ext>` - the photo, gallery pick or
+  PDF is **copied** in by `SessionRepository.copyPhotoIntoStorage()` (source extension preserved),
+  never merely referenced; `delete()` removes JSON and image together.
+- Writes go through `writeAtomically()` (temp file + `fd.sync()` + rename), so a crash cannot
+  publish a truncated session that `loadAll()` would silently drop.

@@ -27,10 +27,79 @@ android {
     kotlinOptions {
         jvmTarget = '1.8'
     }
-    buildFeatures {
-        viewBinding true
+}
+
+// ── Embedded build info ───────────────────────────────────────────────────────
+// The stamp MUST be produced at execution time: configuration-time values are
+// frozen by the configuration cache (org.gradle.configuration-cache=true), which
+// would serve the first date forever. Everything the task action needs is
+// resolved here, at configuration time, into plain Serializable values, because
+// referencing `project`/`android` inside doLast breaks configuration-cache reuse.
+def repoDir      = rootProject.projectDir.absolutePath
+def infoResRoot  = new File(layout.buildDirectory.get().asFile, "generated/buildinfo/res")
+def infoValues   = new File(infoResRoot, "values")
+def infoVersion  = "${android.defaultConfig.versionName} (${android.defaultConfig.versionCode})"
+
+def genBuildInfo = tasks.register("generateBuildInfo") {
+    def outDir  = infoValues
+    def repo    = repoDir
+    def version = infoVersion
+
+    outputs.dir(outDir)
+    outputs.upToDateWhen { false }   // always stamp the real compile time
+
+    doLast {
+        def run = { List cmd ->
+            try {
+                def p = new ProcessBuilder(cmd)
+                        .directory(new File(repo))
+                        .redirectErrorStream(true)
+                        .start()
+                def out = p.inputStream.text.trim()
+                p.waitFor()
+                out.isEmpty() ? "unknown" : out
+            } catch (Exception ignored) {
+                "unknown"
+            }
+        }
+
+        def stamp = new Date().format("yyyy-MM-dd HH:mm:ss")
+        def sha   = run(["git", "rev-parse", "--short", "HEAD"])
+        def dirty = run(["git", "status", "--porcelain"])
+        def state = dirty == "unknown" ? "unknown" : (dirty.isEmpty() ? "clean" : "dirty")
+        // esc() escapes for both XML and Android string resources; the newlines in
+        // build_info_full are emitted as the two characters backslash+n so that
+        // aapt turns them into real line breaks while the XML stays single-line.
+        def esc = { String s ->
+            s.replace("\\", "\\\\")
+             .replace("&", "&amp;")
+             .replace("<", "&lt;")
+             .replace(">", "&gt;")
+             .replace("'", "\\'")
+             .replace("\"", "\\\"")
+        }
+        def nl  = "\\n"
+        def xml = """<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="build_info_date">${esc(stamp)}</string>
+    <string name="build_info_git">${esc(sha)} (${esc(state)})</string>
+    <string name="build_info_version">${esc(version)}</string>
+    <string name="build_info_short" translatable="false">Build ${esc(stamp.substring(0, 16))} \u00b7 ${esc(sha)}</string>
+    <string name="build_info_full" translatable="false">Date: ${esc(stamp)}${nl}Git: ${esc(sha)} (${esc(state)})${nl}Version: ${esc(version)}</string>
+</resources>
+"""
+        outDir.mkdirs()
+        new File(outDir, "build_info.xml").setText(xml, "UTF-8")
+        logger.lifecycle("build_info.xml: ${stamp} / ${sha} (${state}) / ${version}")
     }
 }
+
+// The generated directory is a normal resource source dir of the main variant…
+android.sourceSets.main.res.srcDir(infoResRoot)
+// …and every resource merge (and preBuild) has to wait for the stamp.
+tasks.matching { it.name == "preBuild" || (it.name.startsWith("merge") && it.name.endsWith("Resources")) }
+        .configureEach { dependsOn(genBuildInfo) }
+
 
 dependencies {
     implementation 'androidx.core:core-ktx:1.12.0'
@@ -45,6 +114,6 @@ dependencies {
     implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.7.0'
     implementation 'androidx.activity:activity-ktx:1.8.2'
 
-    // PDF support for map scans
-    implementation 'com.github.mhiew:android-pdf-viewer:3.2.0-beta.3'
+    // JVM unit tests
+    testImplementation 'junit:junit:4.13.2'
 }

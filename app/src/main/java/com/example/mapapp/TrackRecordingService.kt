@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
 import android.os.*
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.*
@@ -23,18 +24,42 @@ import kotlin.math.*
  *   Service running + isRecording=true   → GPS dot + track points accumulated
  *
  * The Activity calls:
- *   beginRecording()  — sets isRecording=true, clears any old points
- *   endRecording()    — sets isRecording=false, returns the finished track
+ *   beginRecording()  — opens the gate (isRecording() == true), clears any old points
+ *   endRecording()    — closes the gate, returns the finished track
+ *   isRecording()     — lets the Activity tell "just started" from "re-bound to a live
+ *                       recording" (a re-bind must NOT call beginRecording(): it clears data)
+ *
+ * Logging policy: a GPS fix arrives every ~0.75-1.5 s, so anything logged per fix is spam in
+ * `adb logcat` and costs battery (string building + logd round trip even when the buffer is
+ * filtered). Per-fix logging is therefore either deleted or gated behind
+ * [Log.isLoggable] with the DEBUG level — which is off in normal running and can be turned on
+ * for a debugging session with `adb shell setprop log.tag.TrackRecSvc DEBUG`. Genuine problems
+ * stay at [Log.w]/[Log.e] and are always logged. `BuildConfig` is deliberately not used: the
+ * build-features block for it is off in this project.
  */
 class TrackRecordingService : Service() {
 
     companion object {
+        private const val TAG = "TrackRecSvc"
+
         private const val CHANNEL_ID      = "track_recording"
         private const val NOTIFICATION_ID = 1001
 
         // Relaxed thresholds for better indoor/weak signal recording
         const val MAX_ACCURACY_M  = 100f  // Accept fixes up to 100m accurate
         const val MAX_SPEED_MS    = 10.0  // Allow speeds up to 10 m/s (~36 km/h)
+
+        /**
+         * How many stored points between two [onTrackProgress] callbacks.
+         *
+         * 20 points is ~30-60 s of walking, so a killed process (or a flat battery) costs at
+         * most half a minute of track, while the session file is rewritten only ~twice a
+         * minute instead of on every fix.
+         */
+        const val PROGRESS_EVERY_POINTS = 20
+
+        /** True when per-fix debug logging has been enabled for this tag (off by default). */
+        private fun debug(): Boolean = Log.isLoggable(TAG, Log.DEBUG)
     }
 
     // ── Binder ────────────────────────────────────────────────────────────────
@@ -44,7 +69,10 @@ class TrackRecordingService : Service() {
     private val binder = LocalBinder()
 
     // ── State ─────────────────────────────────────────────────────────────────
-    private var isRecording = false          // ← the gate: only true when user started recording
+    // ← the gate: only true between beginRecording() and endRecording().
+    // Named `recordingGate` rather than `isRecording` because a Boolean property called
+    // `isRecording` already owns the JVM signature isRecording() used by isRecording().
+    private var recordingGate = false
     private val trackPoints = mutableListOf<TrackPoint>()
     private var lastAccepted: Location? = null
 
@@ -54,7 +82,18 @@ class TrackRecordingService : Service() {
         private set
 
     /** Callback for every GPS fix (forwarded to Activity for live dot). */
-    var locationListener: ((lat: Double, lon: Double, bearing: Float, speed: Float) -> Unit)? = null
+    var locationListener: ((lat: Double, lon: Double, bearing: Float, speed: Float, accuracy: Float) -> Unit)? = null
+
+    /**
+     * Callback every [PROGRESS_EVERY_POINTS] stored points, with a snapshot of the track so far.
+     *
+     * This is what makes a recording survive a process kill / battery death: without it the
+     * points live only in this service's heap until the user presses "Stop", and everything
+     * recorded since the last session write is gone. Invoked on the main thread (the fused
+     * location callback runs on the main looper), so the Activity may touch its views and its
+     * (main-thread-owned) session lists from it.
+     */
+    var onTrackProgress: ((List<TrackPoint>) -> Unit)? = null
 
     // ── GPS ───────────────────────────────────────────────────────────────────
     private lateinit var fusedClient: FusedLocationProviderClient
@@ -69,25 +108,31 @@ class TrackRecordingService : Service() {
             latestBearing = if (loc.hasSpeed() && loc.speed > 0.5f) loc.bearing else Float.NaN
             latestSpeed   = if (loc.hasSpeed()) loc.speed else Float.NaN
 
-            android.util.Log.d("TrackRecSvc", "LOCATION UPDATE: lat=$loc.latitude, lon=$loc.longitude, acc=${loc.accuracy}m, speed=${loc.speed} m/s, bearing=${loc.bearing}")
-            android.util.Log.d("TrackRecSvc", "  isRecording=$isRecording, shouldAccept=${shouldAccept(loc)}, lastAccepted=$lastAccepted")
+            // No per-fix logging here: this runs every ~1 s. Only the fix COUNT is ever
+            // logged (never the point list, which would stringify the whole track).
+            if (debug()) Log.d(TAG, "fix acc=${loc.accuracy}m gate=$recordingGate stored=${trackPoints.size}")
 
             // Always forward to Activity for live dot / walk mode
-            locationListener?.invoke(loc.latitude, loc.longitude, latestBearing, latestSpeed)
+            locationListener?.invoke(
+                loc.latitude, loc.longitude, latestBearing, latestSpeed, loc.accuracy)
+
+            // Quality filter: accuracy, plus the implied speed against the last good fix.
+            val accepted = shouldAccept(loc)
+            if (accepted) lastAccepted = loc      // ← MUST be assigned, or MAX_SPEED_MS never works
 
             // Only store a track point if the user has explicitly started recording
-            // AND the fix passes the quality filter
-            val shouldStore = isRecording && shouldAccept(loc)
-            if (shouldStore) {
-                trackPoints.add(TrackPoint(loc.latitude, loc.longitude))
-                android.util.Log.d("TrackRecSvc", "  STORED: point $trackPoints (total=${trackPoints.size})")
-            } else if (!isRecording) {
-                android.util.Log.w("TrackRecSvc", "  GATE CLOSED: ignoring (acc=${loc.accuracy}m, speed=${loc.speed} m/s)")
-            } else {
-                android.util.Log.w("TrackRecSvc", "  REJECTED: acc=${loc.accuracy}m (max=${MAX_ACCURACY_M}), speed=${loc.speed} m/s (max=${MAX_SPEED_MS})")
-            }
-            if (lastAccepted != null) {
-                lastAccepted = loc
+            // AND the fix passed the quality filter
+            // The fix time goes into the TrackPoint, so JSON timestamps are the real GPS times
+            // (the "ts" key already exists and is optional on load → old sessions still parse).
+            if (recordingGate && accepted) {
+                trackPoints.add(TrackPoint(loc.latitude, loc.longitude, loc.time))
+                if (trackPoints.size % PROGRESS_EVERY_POINTS == 0) {
+                    onTrackProgress?.invoke(trackPoints.toList())
+                }
+            } else if (recordingGate && debug()) {
+                // Rejections are expected and frequent outdoors; not worth a warning per fix.
+                Log.d(TAG, "rejected acc=${loc.accuracy}m speed=${loc.speed} m/s " +
+                           "(max acc=${MAX_ACCURACY_M}, max speed=${MAX_SPEED_MS})")
             }
         }
     }
@@ -110,20 +155,14 @@ class TrackRecordingService : Service() {
     // ── Public API ────────────────────────────────────────────────────────────
 
     /**
-     * Callback called when the service is fully initialized (GPS started).
-     * The Activity will call beginRecording() here or directly.
-     */
-    var onServiceReady: (() -> Unit)? = null
-
-    /**
      * Call this (after binding) when the user presses Start Recording.
      * Clears any previously accumulated points and opens the gate.
      */
     fun beginRecording() {
-        android.util.Log.d("TrackRecSvc", "beginRecording() called, current points=${trackPoints.size}")
+        if (debug()) Log.d(TAG, "beginRecording() (was ${trackPoints.size} points)")
         trackPoints.clear()
         lastAccepted = null
-        isRecording  = true
+        recordingGate = true
     }
 
     /**
@@ -131,10 +170,19 @@ class TrackRecordingService : Service() {
      * Closes the gate and returns the finished track.
      */
     fun endRecording(): List<TrackPoint> {
-        android.util.Log.d("TrackRecSvc", "endRecording() called, returning ${trackPoints.size} points")
-        isRecording = false
+        if (debug()) Log.d(TAG, "endRecording() → ${trackPoints.size} points")
+        recordingGate = false
         return trackPoints.toList()
     }
+
+    /**
+     * True while the user has an open recording session.
+     *
+     * Callers use this to tell "we just started recording" from "we merely re-bound to a
+     * service that is already recording": re-binding must never call beginRecording(),
+     * because that clears the track.
+     */
+    fun isRecording(): Boolean = recordingGate
 
     fun getTrack(): List<TrackPoint> = trackPoints.toList()
 
@@ -162,26 +210,22 @@ class TrackRecordingService : Service() {
     // ── GPS ───────────────────────────────────────────────────────────────────
 
     private fun startGps() {
-        android.util.Log.d("TrackRecSvc", "startGps() called")
         val permissionGranted = ContextCompat.checkSelfPermission(this,
                 android.Manifest.permission.ACCESS_FINE_LOCATION) ==
                     PackageManager.PERMISSION_GRANTED
-        android.util.Log.d("TrackRecSvc", "  Permission granted: $permissionGranted")
         if (!permissionGranted) {
-            android.util.Log.e("TrackRecSvc", "GPS permission denied, cannot start location updates")
+            Log.e(TAG, "GPS permission denied, cannot start location updates")
             return
         }
         try {
             fusedClient.requestLocationUpdates(
                 locationRequest, locationCallback, Looper.getMainLooper()
             )
-            android.util.Log.d("TrackRecSvc", "GPS updates registered with FusedClient")
-            // Immediately invoke callback - this fires when service is fully ready
-            onServiceReady?.invoke()
+            if (debug()) Log.d(TAG, "GPS updates registered")
         } catch (e: SecurityException) {
-            android.util.Log.e("TrackRecSvc", "Failed to request GPS: ${e.message}")
+            Log.e(TAG, "Failed to request GPS: ${e.message}")
         } catch (e: Exception) {
-            android.util.Log.e("TrackRecSvc", "GPS error: ${e.message}")
+            Log.e(TAG, "GPS error: ${e.message}")
         }
     }
 
@@ -189,8 +233,9 @@ class TrackRecordingService : Service() {
 
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
-            CHANNEL_ID, "Track Recording", NotificationManager.IMPORTANCE_LOW
-        ).apply { description = "Shown while a GPS track is being recorded" }
+            CHANNEL_ID, getString(R.string.notif_channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply { description = getString(R.string.notif_channel_description) }
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
@@ -201,8 +246,8 @@ class TrackRecordingService : Service() {
             PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Recording GPS track")
-            .setContentText("Tap to return to the map")
+            .setContentTitle(getString(R.string.notif_title))
+            .setContentText(getString(R.string.notif_text))
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setContentIntent(pi)
             .setOngoing(true)

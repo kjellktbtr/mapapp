@@ -1,3 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">MapApp</string>
+    <string name="app_name" translatable="false">MapApp</string>
+
+    <!-- ── Shared ─────────────────────────────────────────────────────────── -->
+    <string name="accuracy_format">±%1$.0f m</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_ok">OK</string>
+    <string name="action_save">Save</string>
+
+    <!-- ── MainActivity ───────────────────────────────────────────────────── -->
+    <string name="main_title">📍 Physical Map GPS</string>
+    <string name="main_subtitle">Photograph any paper map, calibrate with GPS,\nthen navigate with a live position dot.</string>
+    <string name="main_btn_camera">📷  Take Photo of Map</string>
+    <string name="main_btn_gallery">🖼️  Choose from Gallery</string>
+    <string name="main_btn_pdf">📄  Load PDF Map</string>
+    <string name="main_btn_load_session">📂  Load Saved Map</string>
+    <string name="main_btn_load_session_count">📂  Load Saved Map  (%1$d)</string>
+    <string name="main_btn_no_sessions">📂  No Saved Maps</string>
+    <string name="main_session_picker_title">Load Saved Map</string>
+    <string name="main_session_picker_item">%1$s\n%2$s · %3$d pts</string>
+    <string name="main_manage_maps_button">📋 Manage Maps</string>
+    <string name="main_manage_maps_title">Manage Maps</string>
+    <string name="main_map_option_open">📂  Open</string>
+    <string name="main_map_option_rename">✏️  Rename</string>
+    <string name="main_map_option_delete">🗑️  Delete</string>
+    <string name="main_deleted">Deleted: %1$s</string>
+    <string name="main_build_info_title">App Build</string>
+    <string name="main_rename_title">Rename Map</string>
+    <string name="main_rename_action">Rename</string>
+    <string name="main_renamed">Renamed to \"%1$s\"</string>
+    <string name="main_permission_camera">Camera permission required</string>
+    <string name="main_permission_location">Location permission required</string>
+    <string name="main_photo_cancelled">Photo cancelled</string>
+
+    <!-- ── CalibrationActivity (layouts + code) ───────────────────────────── -->
+    <string name="calibration_loading">Loading...</string>
+    <string name="calibration_gps_searching">GPS: searching…</string>
+    <string name="calibration_accuracy_unknown">±? m</string>
+    <string name="calibration_btn_remove">✕ Remove Point</string>
+    <string name="calibration_btn_confirm">✓  Confirm This Point</string>
+    <string name="calibration_gps_status">GPS  %1$.6f,  %2$.6f</string>
+    <string name="calibration_step1">STEP 1 of 2\n\nStand where you can identify the spot on the map.\nPinch to zoom in for precision, tap the spot and confirm.</string>
+    <string name="calibration_step2">STEP 2 of 2\n\nGo to a DIFFERENT identifiable spot (farther away = more accurate).\nZoom in, tap and confirm.</string>
+    <string name="calibration_step3">ADD POINT  (%1$d saved%2$s)\n\nStand at a recognizable spot. The blue dot shows the estimated position.\nZoom in, tap precisely and confirm.</string>
+    <string name="calibration_fit_hint_2pt">\u0020· 2-point fit — add a 3rd point for accuracy</string>
+    <string name="calibration_toast_tap_first">Tap the map first</string>
+    <string name="calibration_toast_waiting_gps">Waiting for GPS…</string>
+    <string name="calibration_toast_point_saved">Point %1$d saved!</string>
+    <string name="calibration_toast_first_point_saved">Point 1 saved! Go to a new spot.</string>
+    <string name="calibration_toast_points_too_close">The points are too close together — choose spots farther apart.</string>
+    <string name="calibration_session_not_found">Session not found</string>
+    <string name="calibration_invalid_pdf">Invalid PDF file</string>
+    <string name="calibration_invalid_image">Invalid image file</string>
+    <string name="calibration_permission_missing">Location permission not granted</string>
+    <string name="calibration_permission_hint">Go back and allow location</string>
+    <string name="calibration_gps_error">GPS error: %1$s</string>
+    <string name="calibration_remove_title">Remove calibration point</string>
+    <string name="calibration_remove_title_2pt">Remove point  (2-point fit — add a 3rd point for accuracy)</string>
+    <string name="calibration_remove_title_rms">Remove point  (total ±%1$.1f m)</string>
+    <string name="calibration_point_item">Point %1$d%2$s\n  GPS %3$.5f, %4$.5f</string>
+    <string name="calibration_residual">\u0020\u0020error: %1$.1f m%2$s</string>
+    <string name="calibration_residual_flag_high">\u0020\u0020⚠ HIGH</string>
+    <string name="calibration_residual_flag_warn">\u0020\u0020!</string>
+    <string name="calibration_name_dialog_title">Name this map</string>
+    <string name="calibration_name_dialog_message">You can change it later from the main screen.</string>
+    <string name="map_default_name">Map %1$s</string>
+
+    <!-- ── MapViewActivity (layouts + code) ───────────────────────────────── -->
+    <string name="map_loading">loading…</string>
+    <string name="map_waiting_gps">Waiting for GPS…</string>
+    <string name="map_btn_walk">🧭  Walk Mode</string>
+    <string name="map_btn_walk_on">🧭  Walk  ON</string>
+    <string name="map_btn_record">⏺  Record Track</string>
+    <string name="map_btn_record_stop">⏹  Stop Recording</string>
+    <string name="map_btn_add_point">＋  Add Calibration Point</string>
+    <string name="map_coords">%1$.6f°N   %2$.6f°E</string>
+    <string name="map_calib_2pt">%1$d pts · 2-point fit — add a 3rd point for accuracy</string>
+    <string name="map_calib_collinear">%1$d pts · collinear points — add a point off the line</string>
+    <string name="map_calib_rms">%1$d pts · ±%2$.1f m</string>
+    <string name="map_title">%1$s · %2$s</string>
+    <string name="map_session_not_found">Map session not found</string>
+    <string name="map_image_not_found">Map image not found</string>
+    <string name="map_need_calibration">Add at least 2 calibration points first.</string>
+    <string name="map_recording_started">Recording — continues when screen is off.</string>
+    <string name="map_track_saved">Track saved (%1$d points).</string>
+    <string name="map_location_error">Location error: %1$s</string>
+    <string name="map_exit_title">Recording is running</string>
+    <string name="map_exit_message">Leave the map now? The track keeps recording in the background until you stop it from the notification or reopen the map.</string>
+    <string name="map_exit_stop_and_save">Stop &amp; save</string>
+    <string name="map_exit_keep_recording">Keep recording</string>
+
+    <!-- Navigation labels drawn on the map canvas -->
+    <string name="map_dist_km">%1$.2f km</string>
+    <string name="map_dist_m">%1$.0f m</string>
+    <string name="map_eta_hms">%1$d:%2$02d:%3$02d</string>
+    <string name="map_eta_ms">%1$02d:%2$02d</string>
+    <string name="map_label_eta">%1$s · %2$s</string>
+    <string name="map_label_next" translatable="false">→ %1$s</string>
+    <string name="map_label_next_eta">→ %1$s · %2$s</string>
+    <string name="map_label_total" translatable="false">∑ %1$s</string>
+    <string name="map_label_total_eta">∑ %1$s · %2$s</string>
+
+    <!-- ── TrackRecordingService notification ─────────────────────────────── -->
+    <string name="notif_channel_name">Track Recording</string>
+    <string name="notif_channel_description">Shown while a GPS track is being recorded</string>
+    <string name="notif_title">Recording GPS track</string>
+    <string name="notif_text">Tap to return to the map</string>
 </resources>

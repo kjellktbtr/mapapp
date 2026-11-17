@@ -10,7 +10,7 @@
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="📍 Physical Map GPS"
+        android:text="@string/main_title"
         android:textSize="28sp"
         android:textStyle="bold"
         android:textColor="#FFFFFF"
@@ -19,21 +19,26 @@
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Photograph any paper map, calibrate with GPS,\nthen navigate with a live position dot."
+        android:text="@string/main_subtitle"
         android:textSize="12sp"
         android:textColor="#AAAACC"
         android:gravity="center"
         android:lineSpacingExtra="3dp"
         android:layout_marginBottom="4dp"/>
 
-    <!-- Build information -->
+    <!-- Build information: stamped at build time by generateBuildInfo. Tapping it
+         opens the detail dialog, so Build Info is available even with zero sessions. -->
     <TextView
+        android:id="@+id/tvBuildInfo"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Build: ${MainActivity.getBuildDate()}"
+        android:text="@string/build_info_short"
         android:textSize="9sp"
         android:textColor="#555566"
         android:gravity="center"
+        android:clickable="true"
+        android:focusable="true"
+        android:padding="8dp"
         android:layout_marginBottom="48dp"/>
 
     <!-- Take a new photo -->
@@ -41,7 +46,7 @@
         android:id="@+id/btnCamera"
         android:layout_width="260dp"
         android:layout_height="52dp"
-        android:text="📷  Take Photo of Map"
+        android:text="@string/main_btn_camera"
         android:textSize="12sp"
         android:backgroundTint="#2979FF"
         android:textColor="#FFFFFF"
@@ -52,7 +57,7 @@
         android:id="@+id/btnGallery"
         android:layout_width="260dp"
         android:layout_height="52dp"
-        android:text="🖼️  Choose from Gallery"
+        android:text="@string/main_btn_gallery"
         android:textSize="12sp"
         android:backgroundTint="#5E35B1"
         android:textColor="#FFFFFF"
@@ -63,7 +68,7 @@
         android:id="@+id/btnPdf"
         android:layout_width="260dp"
         android:layout_height="52dp"
-        android:text="📄  Load PDF Map"
+        android:text="@string/main_btn_pdf"
         android:textSize="12sp"
         android:backgroundTint="#FF6B6B"
         android:textColor="#FFFFFF"
@@ -74,7 +79,7 @@
         android:id="@+id/btnLoadSession"
         android:layout_width="260dp"
         android:layout_height="52dp"
-        android:text="📂  Load Saved Map"
+        android:text="@string/main_btn_load_session"
         android:textSize="12sp"
         android:backgroundTint="#00695C"
         android:textColor="#FFFFFF"/>

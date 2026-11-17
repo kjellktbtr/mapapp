@@ -4,8 +4,11 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.*
+import kotlin.random.Random
 
 /** A navigation waypoint stored in GPS coordinates. */
 data class WaypointPoint(
@@ -37,18 +40,63 @@ data class MapSession(
     val calibrationPoints:  MutableList<CalibrationPoint>,
     val tracks:             MutableList<MutableList<TrackPoint>> = mutableListOf(),
     val waypoints:          MutableList<WaypointPoint> = mutableListOf(),
-    val createdAt:          Long = System.currentTimeMillis()
+    val createdAt:          Long = System.currentTimeMillis(),
+    /**
+     * Pixel size of the bitmap the [calibrationPoints] were tapped on.
+     *
+     * Calibration is a tap on a DRAWN copy of the map, so a stored `pixelX/pixelY` only means
+     * something together with the size of the image that was displayed. For a photo that size
+     * is always the file's full resolution, but for a PDF the page is rendered at a size chosen
+     * per screen (CalibrationActivity: ImageView * 2) — without this, the navigation screen
+     * would apply the transform in one pixel frame and draw the result in another, putting the
+     * GPS dot tens of metres off. 0 means "unknown" (session written before this field existed):
+     * callers then keep the historical 1:1 assumption.
+     */
+    var calibrationFrameWidth:  Int = 0,
+    var calibrationFrameHeight: Int = 0
 ) {
     /** Returns true when we have enough calibration data to navigate. */
     fun isCalibrated() = calibrationPoints.size >= GeoTransform.MIN_POINTS
 
-    /** Build a GeoTransform from current calibration points. Only call when isCalibrated(). */
-    fun buildTransform(): GeoTransform = GeoTransform(calibrationPoints)
+    /**
+     * Build a GeoTransform from current calibration points. Only call when isCalibrated().
+     *
+     * Calibration points are stored in the pixel frame of the image the user tapped on, which
+     * for a photo is its FULL resolution ([BitmapLoader.decodeFull]). A screen that displays a
+     * subsampled bitmap ([BitmapLoader.decodeSampled]) therefore has to move the points into
+     * that bitmap's frame first — the transform it builds is used to draw the GPS dot, tracks
+     * and waypoints on that very bitmap, so the two must share one pixel frame.
+     * Defaults are 1f/1f: the identity, i.e. "the bitmap is the full-resolution image".
+     */
+    fun buildTransform(pixelScaleX: Float = 1f, pixelScaleY: Float = 1f): GeoTransform =
+        if (pixelScaleX == 1f && pixelScaleY == 1f) GeoTransform(calibrationPoints)
+        else GeoTransform(calibrationPoints.map {
+            it.copy(pixelX = it.pixelX * pixelScaleX, pixelY = it.pixelY * pixelScaleY)
+        })
 
-    /** Returns the appropriate file extension for cleanup */
-    fun getFileExtension(): String {
-        val ext = photoPath.substringAfterLast('.')
-        return if (isPdf) "pdf" else ext.ifEmpty { "jpg" }
+    /**
+     * Transform for drawing on a bitmap of [bitmapWidth] x [bitmapHeight] pixels.
+     *
+     * Uses the recorded [calibrationFrameWidth]/[calibrationFrameHeight] to rescale the stored
+     * calibration pixels into that bitmap's frame — the only correct way to keep the GPS dot on
+     * the right spot when the navigation screen renders the map at a different resolution than
+     * the calibration screen did (which is exactly what a PDF does).
+     *
+     * [fallbackScaleX]/[fallbackScaleY] are used when the frame is unknown (0), i.e. for
+     * sessions written before the frame was recorded; a photo session then still gets the
+     * right scale from its decode ratio.
+     */
+    fun buildTransformFor(
+        bitmapWidth: Int, bitmapHeight: Int,
+        fallbackScaleX: Float = 1f, fallbackScaleY: Float = 1f
+    ): GeoTransform {
+        val fw = calibrationFrameWidth
+        val fh = calibrationFrameHeight
+        return if (fw > 0 && fh > 0) {
+            buildTransform(bitmapWidth.toFloat() / fw, bitmapHeight.toFloat() / fh)
+        } else {
+            buildTransform(fallbackScaleX, fallbackScaleY)
+        }
     }
 }
 
@@ -62,13 +110,26 @@ object SessionRepository {
     private fun mapsDir(context: Context) =
         File(sessionsDir(context), "maps").also { it.mkdirs() }
 
-    fun save(context: Context, session: MapSession) {
+    fun save(context: Context, session: MapSession) =
+        saveJson(context, session.id, sessionToJson(session))
+
+    /**
+     * Serialises [session] to the JSON stored on disk.
+     *
+     * Split out from [save] so a caller can build the JSON on the thread that owns the
+     * session's mutable lists (the main thread, which is where waypoints and track points are
+     * edited) and hand the finished string to a background thread for the actual write — the
+     * repository is then never reading a list while another thread mutates it.
+     */
+    fun sessionToJson(session: MapSession): String {
         val json = JSONObject().apply {
             put("id",        session.id)
             put("name",      session.name)
             put("photoPath", session.photoPath)
             put("isPdf",     session.isPdf)
             put("createdAt", session.createdAt)
+            put("calibFrameW", session.calibrationFrameWidth)
+            put("calibFrameH", session.calibrationFrameHeight)
             put("calibrationPoints", JSONArray().also { arr ->
                 session.calibrationPoints.forEach { p ->
                     arr.put(JSONObject().apply {
@@ -103,7 +164,53 @@ object SessionRepository {
                 }
             })
         }
-        File(sessionsDir(context), "${session.id}.json").writeText(json.toString(2))
+        return json.toString(2)
+    }
+
+    /**
+     * Writes an already-serialised session atomically. Safe to call from any thread: it touches
+     * no shared state, only the file system.
+     */
+    fun saveJson(context: Context, id: String, json: String) =
+        writeAtomically(File(sessionsDir(context), "$id.json"), json)
+
+    /**
+     * Writes [text] to [target] so that a reader (or a crash) only ever sees a complete file.
+     *
+     * A plain `writeText` truncates the real file and then streams the new content into it.
+     * If the process is killed, the battery dies or the device reboots in that window, the
+     * session file on disk is left half written — and [parseSession] turns a truncated JSON
+     * into `null`, which [loadAll] silently drops: the user's calibration points, waypoints
+     * and tracks are simply gone with no error.
+     *
+     * Instead:
+     *  1. write to "<name>.tmp" in the SAME directory (same filesystem, so the final rename is
+     *     an atomic inode swap rather than a copy);
+     *  2. flush the stream and force the bytes to the storage device with `fd.sync()`, so the
+     *     rename cannot be committed before the data it exposes;
+     *  3. `renameTo()` the temp over the final name — the only visible state change.
+     *
+     * If anything fails, the temp file is deleted and the old session file is left untouched
+     * (an exception propagates to the caller rather than leaving a corrupt file behind).
+     * A leftover "*.json.tmp" is invisible to [loadAll], which filters on `extension == "json"`.
+     */
+    private fun writeAtomically(target: File, text: String) {
+        val tmp = File(target.parentFile, target.name + ".tmp")
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.flush()
+                out.fd.sync()          // durability: do not let the rename outrun the data
+            }
+            if (!tmp.renameTo(target)) {
+                // renameTo reports failure instead of throwing; treat it as such so the
+                // caller is not told "saved" while the new content was thrown away.
+                throw IOException("Could not rename ${tmp.name} to ${target.name}")
+            }
+        } catch (t: Throwable) {
+            tmp.delete()               // never leave a half-written temp behind
+            throw t
+        }
     }
 
     /**
@@ -180,11 +287,29 @@ object SessionRepository {
             calibrationPoints = points.toMutableList(),
             tracks            = tracks,
             waypoints         = waypoints,
-            createdAt         = json.getLong("createdAt")
+            createdAt         = json.getLong("createdAt"),
+            // Absent in files written before the field existed -> 0 -> historical 1:1 behaviour.
+            calibrationFrameWidth  = json.optInt("calibFrameW", 0),
+            calibrationFrameHeight = json.optInt("calibFrameH", 0)
         )
     }.getOrNull()
 
-    fun newId(): String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+    /**
+     * A new session id: `yyyyMMdd_HHmmss_NNNN` (4 random digits).
+     *
+     * The timestamp alone had one-second resolution: creating two maps within the same second
+     * (a double tap on "Save", or scripting) produced the SAME id, so the second session
+     * silently overwrote the first one's JSON and shared its photo file. The random suffix
+     * makes that collision practically impossible while staying sortable by timestamp.
+     *
+     * The format is otherwise unchanged and nothing parses the id: it is used verbatim as the
+     * JSON file name (`"$id.json"`), as the map image name (`"$id.$ext"`) and as the
+     * `EXTRA_SESSION_ID` value, all of which treat it as an opaque string.
+     */
+    fun newId(): String {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        return "${stamp}_${Random.nextInt(1000, 10000)}"
+    }
 
     fun formatDate(timestamp: Long): String =
         SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date(timestamp))

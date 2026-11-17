@@ -17,6 +17,12 @@ class MapOverlayView @JvmOverloads constructor(
 
     companion object {
         private const val SPEED_THRESHOLD = 0.5f  // m/s — hide ETA below this
+
+        /** Zoom ceiling, as a multiple of the fit-to-view scale (= 1:1 bitmap pixels at 40x). */
+        private const val MAX_ZOOM_FACTOR = 40f
+
+        /** Dot colour before an accuracy figure has been reported. */
+        private const val DOT_COLOR_UNKNOWN = 0xFF2979FF.toInt()
     }
 
     // ── Data ──────────────────────────────────────────────────────────────────
@@ -37,12 +43,19 @@ class MapOverlayView @JvmOverloads constructor(
 
     fun getWaypoints(): List<WaypointPoint> = waypoints.toList()
     fun setWaypoints(list: List<WaypointPoint>) {
-        waypoints.clear(); waypoints.addAll(list); invalidate()
+        waypoints.clear(); waypoints.addAll(list)
+        // The list was replaced wholesale — any index/identity we held is stale.
+        endDrag()
+        invalidate()
     }
 
     // ── Drag state ────────────────────────────────────────────────────────────
     private val touchSlop        = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    // The dragged waypoint is remembered by VALUE (its timestamp) as well as index: the list
+    // can shrink underneath us (GPS auto-remove inside 5 m, tap-to-delete, setWaypoints),
+    // and an index alone would then point at a different waypoint or out of bounds.
     private var dragCandidateIdx: Int?    = null
+    private var dragCandidateTs:  Long?   = null
     private var dragActive:       Boolean = false
     private var dragDownX         = 0f
     private var dragDownY         = 0f
@@ -52,29 +65,78 @@ class MapOverlayView @JvmOverloads constructor(
         set(value) { field = value; if (value) rebuildWalkMatrix() else invalidate() }
 
     private var currentScale       = 1f
+    /**
+     * Fit-to-view scale, i.e. the smallest scale the map may be shown at — the value
+     * [fitBitmapToView] installs. Zoom is clamped to [minScale, minScale * MAX_ZOOM_FACTOR] so
+     * neither pinching out to absurd magnifications (a 40 MP scan at 1000x) nor pinching in
+     * below the fitted size (the map disappears into a dot) is possible.
+     */
+    private var minScale           = 0f
     private var smoothedBearingSin = 0f
     private var smoothedBearingCos = 1f
     private val bearingAlpha       = 0.35f  // higher = faster heading response
 
     // ── Matrix ────────────────────────────────────────────────────────────────
     private val matrix = Matrix()
+    /** Scratch matrix for touch -> bitmap coordinate mapping (avoids a per-event alloc). */
+    private val inv = Matrix()
+    /** Matrix parked by [restoreMatrixValues] while the view is still 0x0; see [onSizeChanged]. */
+    private var pendingMatrix: FloatArray? = null
 
     /** Returns the current matrix values (9 floats) so callers can persist zoom. */
     fun getMatrixValues(): FloatArray = FloatArray(9).also { matrix.getValues(it) }
 
-    /** Restore a matrix previously obtained from getMatrixValues(). */
+    /**
+     * Restore a matrix previously obtained from [getMatrixValues].
+     *
+     * When the view has not been laid out yet (fold/unfold re-inflates it, so the size is
+     * still 0x0 at the moment the activity restores), the values are parked and applied by
+     * [onSizeChanged] instead of being overwritten by the fit-to-view — otherwise the fold
+     * would silently reset the zoom.
+     */
     fun restoreMatrixValues(values: FloatArray) {
-        matrix.setValues(values)
-        currentScale = extractScale(values)
+        // A matrix captured while the view had a different size (fold/unfold, rotation) can hold
+        // a scale today's range no longer allows; clamp it, so a restore cannot smuggle in a
+        // zoom the user could not have reached. The linear part is scaled about the origin and
+        // the translation is kept, which is all that is needed to re-enter the legal range.
+        val restored = values.copyOf()
+        val scale    = extractScale(restored)
+        val clamped  = clampScale(scale)
+        if (scale > 0f && clamped != scale) {
+            val k = clamped / scale
+            restored[Matrix.MSCALE_X] *= k
+            restored[Matrix.MSKEW_X]  *= k
+            restored[Matrix.MSCALE_Y] *= k
+            restored[Matrix.MSKEW_Y]  *= k
+        }
+        matrix.setValues(restored)
+        currentScale = extractScale(restored)
+        pendingMatrix = if (width == 0 || height == 0) values.copyOf() else null
         invalidate()
     }
+
+    // ── Density ───────────────────────────────────────────────────────────────
+    /**
+     * Device density, captured once: every UI size below is written in dp and multiplied by
+     * this, so the GPS dot, the waypoint markers and the labels keep the SAME PHYSICAL size on
+     * a 1x emulator and on a 2.75x phone. Before this, all of them were raw pixels: a 40 px
+     * halo was comfortable on a 1x device and nearly invisible on a modern phone.
+     *
+     * Only sizes are converted. Anything measured in bitmap pixels (the map's own coordinate
+     * frame) or in metres on the ground is left alone — see drawTrack(), where the stroke is
+     * computed from metres-per-pixel and only its screen-space FLOOR becomes dp.
+     */
+    private val density: Float = context.resources.displayMetrics.density
+
+    /** Converts a dp value to pixels. Float in, float out: radii survive sub-pixel scaling. */
+    private fun dp(v: Float): Float = v * density
 
     // ── Paints ────────────────────────────────────────────────────────────────
     private val bitmapPaint      = Paint(Paint.FILTER_BITMAP_FLAG)
     private val dotFillPaint     = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF2979FF.toInt(); style = Paint.Style.FILL }
+        color = DOT_COLOR_UNKNOWN; style = Paint.Style.FILL }
     private val dotRingPaint     = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 4f }
+        color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = dp(4f) }
     private val dotHaloPaint     = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x402979FF; style = Paint.Style.FILL }
     private val headingPaint     = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -83,13 +145,13 @@ class MapOverlayView @JvmOverloads constructor(
     // Navigation target paints
     private val targetLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFFFFFF.toInt(); style = Paint.Style.STROKE
-        strokeWidth = 4f; pathEffect = DashPathEffect(floatArrayOf(20f, 12f), 0f) }
+        strokeWidth = dp(4f); pathEffect = DashPathEffect(floatArrayOf(dp(20f), dp(12f)), 0f) }
     private val targetMarkerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFF6F00.toInt(); style = Paint.Style.FILL }
     private val targetMarkerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 3f }
+        color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = dp(3f) }
     private val targetLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE; textSize = 48f; typeface = Typeface.DEFAULT_BOLD }
+        color = Color.WHITE; textSize = dp(48f); typeface = Typeface.DEFAULT_BOLD }
     private val targetLabelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xCC000000.toInt(); style = Paint.Style.FILL }
 
@@ -105,7 +167,13 @@ class MapOverlayView @JvmOverloads constructor(
     private val scaleDetector = ScaleGestureDetector(context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                val f = detector.scaleFactor
+                // Clamp the RESULTING scale, not the pinch factor: the factor is reduced to
+                // whatever is still allowed (1f = no-op at a limit), so neither pinching out
+                // past minScale * MAX_ZOOM_FACTOR nor in below minScale is possible, however
+                // fast the gesture is.
+                val f = clampScale(currentScale * detector.scaleFactor) /
+                        currentScale.coerceAtLeast(1e-6f)
+                if (f == 0f || f == 1f) return true
                 currentScale *= f
                 if (walkMode) rebuildWalkMatrix()
                 else { matrix.postScale(f, f, detector.focusX, detector.focusY); invalidate() }
@@ -134,6 +202,7 @@ class MapOverlayView @JvmOverloads constructor(
                 val (lat, lon) = transform.pixelToGps(pt[0], pt[1])
                 val idx = bestInsertIndex(lat, lon)
                 waypoints.add(idx, WaypointPoint(lat, lon))
+                clearDragCandidate()          // indices shifted
                 performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 onWaypointsChanged?.invoke(waypoints.toList())
                 invalidate()
@@ -142,7 +211,9 @@ class MapOverlayView @JvmOverloads constructor(
             override fun onSingleTapUp(e: MotionEvent): Boolean {
                 if (dragActive) return false
                 val idx = hitTestWaypoint(e.x, e.y) ?: return false
+                if (idx !in waypoints.indices) { clearDragCandidate(); return false }
                 waypoints.removeAt(idx)
+                clearDragCandidate()          // indices shifted
                 onWaypointsChanged?.invoke(waypoints.toList())
                 invalidate()
                 return true
@@ -154,12 +225,54 @@ class MapOverlayView @JvmOverloads constructor(
 
     // ── Public API ────────────────────────────────────────────────────────────
 
+    /**
+     * Installs a new map bitmap. **The view takes ownership of it.**
+     *
+     * Loading a session used to decode a 4000x3000 photo (~48 MB as ARGB_8888) and simply drop
+     * the previous one on the floor: the old bitmap stayed alive until the next GC happened to
+     * collect it, so for a while two full-size maps were resident and opening a second session
+     * could push the app over its heap limit.  The previous bitmap is therefore recycled here.
+     *
+     * Two guards, both load-bearing:
+     *  - `previous !== bitmap`: reloading the SAME session (onResume, fold/unfold) may hand back
+     *    the very bitmap already installed; recycling it would leave the view drawing a
+     *    recycled bitmap (a hard crash in native code).
+     *  - `!previous.isRecycled`: never touch an already dead bitmap.
+     * Nothing else holds a reference: MapViewActivity only passes the bitmap here and keeps no
+     * copy, so the view is the single owner.
+     */
     fun setMap(bitmap: Bitmap, transform: GeoTransform) {
+        val previous = mapBitmap
         mapBitmap = bitmap; geoTransform = transform
+        if (previous != null && previous !== bitmap && !previous.isRecycled) {
+            previous.recycle()
+        }
         fitBitmapToView(); invalidate()
     }
 
-    fun updateGpsPosition(lat: Double, lon: Double, bearing: Float, speed: Float = Float.NaN) {
+    /**
+     * Colours the GPS dot by fix accuracy, per the thresholds documented in README.md:
+     * green under 10 m, amber under 30 m, red at 30 m or worse, and the neutral blue
+     * before any accuracy figure has been reported.
+     */
+    fun setGpsAccuracy(accuracyMeters: Float) {
+        val color = when {
+            accuracyMeters.isNaN() || accuracyMeters < 0f -> DOT_COLOR_UNKNOWN
+            accuracyMeters < 10f -> 0xFF66BB6A.toInt()   // green
+            accuracyMeters < 30f -> 0xFFFFCA28.toInt()   // amber
+            else                 -> 0xFFEF5350.toInt()   // red
+        }
+        if (dotFillPaint.color != color) {
+            dotFillPaint.color = color
+            invalidate()
+        }
+    }
+
+    fun updateGpsPosition(
+        lat: Double, lon: Double, bearing: Float, speed: Float = Float.NaN,
+        accuracy: Float = Float.NaN
+    ) {
+        if (!accuracy.isNaN()) setGpsAccuracy(accuracy)
         val (px, py) = (geoTransform ?: return).gpsToPixel(lat, lon)
         gpsBmpX = px; gpsBmpY = py
         gpsLat = lat; gpsLon = lon
@@ -199,6 +312,7 @@ class MapOverlayView @JvmOverloads constructor(
                 activePointers = 1
                 dragDownX = event.x; dragDownY = event.y
                 dragCandidateIdx = hitTestWaypoint(event.x, event.y)
+                dragCandidateTs  = dragCandidateIdx?.let { waypoints.getOrNull(it)?.timestamp }
                 // Always forward DOWN so detectors can start tracking (needed for single-tap)
                 scaleDetector.onTouchEvent(event)
                 gestureDetector.onTouchEvent(event)
@@ -223,14 +337,20 @@ class MapOverlayView @JvmOverloads constructor(
                 }
                 if (dragActive) {
                     val transform = geoTransform
-                    if (transform != null && candidateIdx != null) {
-                        val inv = Matrix()
-                        if (matrix.invert(inv)) {
+                    if (transform != null) {
+                        // The list may have shrunk since ACTION_DOWN (GPS auto-remove inside
+                        // 5 m, tap-delete, setWaypoints).  Re-resolve the dragged waypoint by
+                        // its timestamp and bounds-check the index before EVERY access.
+                        val idx = resolveDragIndex()
+                        if (idx == null) {
+                            // The dragged waypoint disappeared; keep the gesture swallowed.
+                            clearDragCandidate()
+                        } else if (matrix.invert(inv)) {
                             val pt = floatArrayOf(event.x, event.y)
                             inv.mapPoints(pt)
                             val (newLat, newLon) = transform.pixelToGps(pt[0], pt[1])
-                            val oldTs = waypoints[candidateIdx].timestamp
-                            waypoints[candidateIdx] = WaypointPoint(newLat, newLon, oldTs)
+                            val oldTs = waypoints[idx].timestamp
+                            waypoints[idx] = WaypointPoint(newLat, newLon, oldTs)
                             invalidate()
                         }
                     }
@@ -258,19 +378,58 @@ class MapOverlayView @JvmOverloads constructor(
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 activePointers = 0
-                if (dragActive) {
+                val wasDragging = dragActive
+                if (wasDragging) {
                     // Persist the moved waypoint; do NOT forward to detectors (would trigger delete)
                     onWaypointsChanged?.invoke(waypoints.toList())
-                    dragActive        = false
-                    dragCandidateIdx  = null
-                } else {
-                    dragCandidateIdx = null
+                }
+                endDrag()
+                if (!wasDragging) {
                     scaleDetector.onTouchEvent(event)
                     gestureDetector.onTouchEvent(event)
                 }
             }
         }
         return true
+    }
+
+    /**
+     * Forgets *which* waypoint is being dragged, without ending the gesture.
+     *
+     * The ACTION_MOVE branch then simply stops moving anything while ACTION_UP still takes
+     * the drag path (persist, no forwarding to the tap detectors) — so an abandoned drag can
+     * neither crash nor turn into an accidental "tap to delete" of another waypoint.
+     */
+    private fun clearDragCandidate() {
+        dragCandidateIdx = null
+        dragCandidateTs  = null
+    }
+
+    /** Forgets the dragged waypoint and ends the drag gesture. */
+    private fun endDrag() {
+        clearDragCandidate()
+        dragActive = false
+    }
+
+    /**
+     * Re-resolves the waypoint being dragged, preferring identity (timestamp) over the index
+     * captured at ACTION_DOWN, and validates the result against the current list.
+     *
+     * Returns null (and the caller abandons the drag) when the waypoint no longer exists.
+     */
+    private fun resolveDragIndex(): Int? {
+        val ts = dragCandidateTs
+        if (ts != null) {
+            val byValue = waypoints.indexOfFirst { it.timestamp == ts }
+            if (byValue >= 0) {
+                dragCandidateIdx = byValue
+                return byValue
+            }
+            return null                       // the waypoint we were dragging is gone
+        }
+        val idx = dragCandidateIdx ?: return null
+        if (idx !in waypoints.indices) return null
+        return idx
     }
 
     private fun fingerAngle(event: MotionEvent): Float {
@@ -306,7 +465,9 @@ class MapOverlayView @JvmOverloads constructor(
      *   bitmapPxPerMetre = 1 / transform.metersPerPixel(lat)
      *   screenPxPerBitmapPx = currentScale  (approx — ignores rotation, close enough)
      *   strokePx = 1.0 * bitmapPxPerMetre * screenPxPerBitmapPx
-     * Clamped to a minimum of 3 screen pixels so tracks stay visible when zoomed out.
+     * Clamped to a minimum of 10 dp so tracks stay visible when zoomed out. That floor is the
+     * only SCREEN size here, so it is the only value converted to dp — the computed part is
+     * derived from the map's own metres-per-pixel and must stay in screen pixels.
      */
     private fun drawTrack(canvas: Canvas, track: List<TrackPoint>,
                           transform: GeoTransform, refLat: Double, paint: Paint) {
@@ -316,9 +477,9 @@ class MapOverlayView @JvmOverloads constructor(
         if (mpp > 0) {
             val bitmapPxPerMetre = 1.0 / mpp
             val strokePx = (1.0 * bitmapPxPerMetre * currentScale).toFloat()
-            paint.strokeWidth = maxOf(10.0f, strokePx)
+            paint.strokeWidth = maxOf(dp(10f), strokePx)
         } else {
-            paint.strokeWidth = 10.0f
+            paint.strokeWidth = dp(10f)
         }
 
         val path = Path()
@@ -336,15 +497,15 @@ class MapOverlayView @JvmOverloads constructor(
         val py = gpsBmpY ?: return
         val s = floatArrayOf(px, py); matrix.mapPoints(s)
         val sx = s[0]; val sy = s[1]
-        canvas.drawCircle(sx, sy, 40f, dotHaloPaint)
-        canvas.drawCircle(sx, sy, 16f, dotRingPaint)
-        canvas.drawCircle(sx, sy, 14f, dotFillPaint)
+        canvas.drawCircle(sx, sy, dp(40f), dotHaloPaint)
+        canvas.drawCircle(sx, sy, dp(16f), dotRingPaint)
+        canvas.drawCircle(sx, sy, dp(14f), dotFillPaint)
         if (walkMode) {
             val path = Path().apply {
-                moveTo(sx,       sy - 32f)
-                lineTo(sx - 14f, sy - 14f)
-                lineTo(sx,       sy - 20f)
-                lineTo(sx + 14f, sy - 14f)
+                moveTo(sx,             sy - dp(32f))
+                lineTo(sx - dp(14f),   sy - dp(14f))
+                lineTo(sx,             sy - dp(20f))
+                lineTo(sx + dp(14f),   sy - dp(14f))
                 close()
             }
             canvas.drawPath(path, headingPaint)
@@ -360,20 +521,28 @@ class MapOverlayView @JvmOverloads constructor(
         val wp  = waypoints[0]
         if (distMeters(lat, lon, wp.latitude, wp.longitude) < 5.0) {
             waypoints.removeAt(0)
+            // Everything after index 0 shifted down by one: a drag in progress would now
+            // point at the next waypoint (and, after the last removal, out of bounds).
+            // resolveDragIndex() re-finds the dragged point by value, so clearing the cached
+            // index/identity keeps the drag correct rather than silently moving the wrong pin.
+            clearDragCandidate()
             onWaypointsChanged?.invoke(waypoints.toList())
             invalidate()
         }
     }
 
-    private fun fmtDist(metres: Double) =
-        if (metres >= 1000) "%.2f km".format(metres / 1000.0) else "%.0f m".format(metres)
+    private fun fmtDist(metres: Double): String =
+        if (metres >= 1000) context.getString(R.string.map_dist_km, metres / 1000.0)
+        else                context.getString(R.string.map_dist_m, metres)
 
     private fun fmtEta(metres: Double): String? {
         val s = gpsSpeed ?: return null
         if (s < SPEED_THRESHOLD) return null
         val secs = (metres / s).toInt()
-        return if (secs >= 3600) "%d:%02d:%02d".format(secs / 3600, (secs % 3600) / 60, secs % 60)
-               else              "%02d:%02d".format(secs / 60, secs % 60)
+        return if (secs >= 3600)
+            context.getString(R.string.map_eta_hms, secs / 3600, (secs % 3600) / 60, secs % 60)
+        else
+            context.getString(R.string.map_eta_ms, secs / 60, secs % 60)
     }
 
     private fun distMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
@@ -391,7 +560,8 @@ class MapOverlayView @JvmOverloads constructor(
             val s = floatArrayOf(bmpX, bmpY)
             matrix.mapPoints(s)
             val dx = sx - s[0]; val dy = sy - s[1]
-            if (dx * dx + dy * dy < 50f * 50f) return i
+            val hitR = dp(50f)                // comfortable thumb target, in dp not bitmap px
+            if (dx * dx + dy * dy < hitR * hitR) return i
         }
         return null
     }
@@ -447,8 +617,8 @@ class MapOverlayView @JvmOverloads constructor(
 
         // Draw markers at every waypoint
         for (scr in screenCoords) {
-            canvas.drawCircle(scr[0], scr[1], 18f, targetMarkerPaint)
-            canvas.drawCircle(scr[0], scr[1], 18f, targetMarkerRingPaint)
+            canvas.drawCircle(scr[0], scr[1], dp(18f), targetMarkerPaint)
+            canvas.drawCircle(scr[0], scr[1], dp(18f), targetMarkerRingPaint)
         }
 
         // Distances
@@ -459,12 +629,12 @@ class MapOverlayView @JvmOverloads constructor(
                                     waypoints[i+1].latitude, waypoints[i+1].longitude)
         }
 
-        // Label position: 80 px along line from GPS toward waypoints[0]
+        // Label position: 80 dp along the line from GPS toward waypoints[0]
         val scr0     = screenCoords[0]
         val ldx      = scr0[0] - gpsSrc[0]
         val ldy      = scr0[1] - gpsSrc[1]
         val lineDist = sqrt(ldx * ldx + ldy * ldy)
-        val offset   = 80f
+        val offset   = dp(80f)
         val lx: Float; val ly: Float
         if (lineDist > 0.001f) {
             lx = gpsSrc[0] + ldx / lineDist * offset
@@ -473,34 +643,41 @@ class MapOverlayView @JvmOverloads constructor(
             lx = gpsSrc[0]; ly = gpsSrc[1] - offset
         }
 
-        val pad = 12f
+        val pad = dp(12f)
         if (waypoints.size == 1) {
             val eta   = fmtEta(nextDist)
-            val label = if (eta != null) "${fmtDist(nextDist)} · $eta" else fmtDist(nextDist)
+            val label = if (eta != null) context.getString(R.string.map_label_eta, fmtDist(nextDist), eta)
+                        else fmtDist(nextDist)
             val bounds = Rect()
             targetLabelPaint.getTextBounds(label, 0, label.length, bounds)
             canvas.drawRoundRect(
                 lx - bounds.width() / 2f - pad, ly - bounds.height() - pad,
                 lx + bounds.width() / 2f + pad, ly + pad,
-                8f, 8f, targetLabelBgPaint
+                dp(8f), dp(8f), targetLabelBgPaint
             )
             canvas.drawText(label, lx - bounds.width() / 2f, ly, targetLabelPaint)
         } else {
             val etaNext  = fmtEta(nextDist)
             val etaTotal = fmtEta(totalDist)
-            val line1 = "→ ${fmtDist(nextDist)}" + if (etaNext  != null) " · $etaNext"  else ""
-            val line2 = "∑ ${fmtDist(totalDist)}" + if (etaTotal != null) " · $etaTotal" else ""
+            val line1 = if (etaNext != null)
+                context.getString(R.string.map_label_next_eta, fmtDist(nextDist), etaNext)
+            else
+                context.getString(R.string.map_label_next, fmtDist(nextDist))
+            val line2 = if (etaTotal != null)
+                context.getString(R.string.map_label_total_eta, fmtDist(totalDist), etaTotal)
+            else
+                context.getString(R.string.map_label_total, fmtDist(totalDist))
             val b1 = Rect(); val b2 = Rect()
             targetLabelPaint.getTextBounds(line1, 0, line1.length, b1)
             targetLabelPaint.getTextBounds(line2, 0, line2.length, b2)
             val lineH    = b1.height().toFloat()
-            val spacing  = 6f
+            val spacing  = dp(6f)
             val boxW     = maxOf(b1.width(), b2.width()).toFloat()
             val boxH     = lineH * 2 + spacing + pad * 2
             canvas.drawRoundRect(
                 lx - boxW / 2f - pad, ly - boxH,
                 lx + boxW / 2f + pad, ly + pad,
-                8f, 8f, targetLabelBgPaint
+                dp(8f), dp(8f), targetLabelBgPaint
             )
             canvas.drawText(line1, lx - b1.width() / 2f, ly - lineH - spacing, targetLabelPaint)
             canvas.drawText(line2, lx - b2.width() / 2f, ly,                   targetLabelPaint)
@@ -509,17 +686,60 @@ class MapOverlayView @JvmOverloads constructor(
 
     // ── Helpers ───────────────────────────────────────────────────────────────
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh); fitBitmapToView()
+        super.onSizeChanged(w, h, oldw, oldh)
+        val pending = pendingMatrix
+        if (pending != null) {
+            // A restored zoom/pan must survive the (re)layout: keep the scale, and shift so
+            // whatever was at the centre of the old view stays at the centre of the new one.
+            pendingMatrix = null
+            matrix.setValues(pending)
+            if (oldw > 0 && oldh > 0) {
+                matrix.postTranslate((w - oldw) / 2f, (h - oldh) / 2f)
+            }
+            currentScale = extractScale(pending)
+            invalidate()
+        } else {
+            fitBitmapToView()
+        }
     }
 
     private fun fitBitmapToView() {
         val bmp = mapBitmap ?: return
         if (width == 0 || height == 0) return
-        currentScale = minOf(width.toFloat() / bmp.width, height.toFloat() / bmp.height)
+        // The fit-to-view scale IS the minimum zoom: showing the map smaller than the screen it
+        // was fitted to is never useful. Everything else (pinch, restore) clamps to [minScale,
+        // minScale * MAX_ZOOM_FACTOR]. Stored before the matrix is built, because
+        // clampScale()/the gesture handler read it.
+        minScale = minOf(width.toFloat() / bmp.width, height.toFloat() / bmp.height)
+        currentScale = minScale
         matrix.reset()
         matrix.postScale(currentScale, currentScale)
         matrix.postTranslate((width  - bmp.width  * currentScale) / 2f,
                              (height - bmp.height * currentScale) / 2f)
+    }
+
+    /**
+     * Fit-to-view scale for the current view size, computed once if it is not known yet.
+     *
+     * The view can be asked to clamp (pinch, [restoreMatrixValues]) BEFORE the first layout, and
+     * before the restored matrix has been re-applied by [onSizeChanged] — without this, an
+     * out-of-range zoom would slip through unclamped in that window.
+     */
+    private fun minAllowedScale(): Float {
+        if (minScale <= 0f) {
+            val bmp = mapBitmap
+            if (bmp != null && bmp.width > 0 && bmp.height > 0 && width > 0 && height > 0) {
+                minScale = minOf(width.toFloat() / bmp.width, height.toFloat() / bmp.height)
+            }
+        }
+        return minScale
+    }
+
+    /** Clamps [scale] into [minScale, minScale * MAX_ZOOM_FACTOR]; no-op if not computable. */
+    private fun clampScale(scale: Float): Float {
+        val min = minAllowedScale()
+        if (min <= 0f) return scale
+        return scale.coerceIn(min, min * MAX_ZOOM_FACTOR)
     }
 
     private fun extractScale(values: FloatArray): Float =
