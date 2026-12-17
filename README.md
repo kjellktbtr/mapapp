@@ -1,6 +1,6 @@
 # MapApp
 
-An Android app for navigating with a photo of a paper map. Take a picture of any map, calibrate it against a couple of GPS points, and the app will show your live position, record your tracks, and guide you to a target location.
+An Android app for navigating with a photo of a paper map. Take a picture of any map, and the app is ready to record your position immediately - calibrate it later (or at any time) against two or more GPS points, and it will show your live position and guide you to a target location.
 
 ## How It Works
 
@@ -12,19 +12,42 @@ On launch you get the main screen with three ways to create a session, plus **Lo
 - **Pick an image** from the gallery
 - **Import a PDF** (first page is used)
 
-### 2. Calibrate the map
+Picking one **creates the session immediately** and opens the map screen - there is no
+calibration step in between. That matters on a real trip: you can start recording the moment
+the map is in your hand, instead of after walking to two known spots first. The session gets
+a default name (`Map <date>`), renameable later from **Manage Maps → Rename**.
 
-Before navigation works, the app needs to know which GPS coordinates correspond to which pixels in your map image.
+### 2. Calibrate the map (optional, and can be done later)
 
-**Tap at least two known locations** on the map image, entering the GPS coordinates for each point. Two points use a similarity fit (rotation + scale) computed in a local metric frame: the pixel delta and the lat/lon delta are both converted to metres around the midpoint latitude (`k = cos(lat0)` on the longitude axis) before the rotation and scale are solved, so the result is as correct at 60 degrees north as it is on the equator. Three or more points switch to a full affine least-squares fit.
+A fresh session has **no calibration points**. On the map screen the top-right chip reads
+`not calibrated — tap ＋`: the map is shown, a recorded track is stored in GPS coordinates, and
+the coordinate/accuracy readout still updates - but there is no position dot yet, because the
+app does not yet know where the pixels of the photo are on the ground.
 
-The calibration screen tells you a 2-point fit can only be as good as the two taps ("2-point fit — add a 3rd point for accuracy"); with three or more points the **Remove Point** dialog lists each point's own error (marked `HIGH` above 20 m and `!` above 5 m), and the map screen shows the overall RMS residual in metres. If the taps are (nearly) collinear the affine system is singular: the app falls back to the 2-point similarity fit over the first two points and says so ("collinear points — add a point off the line") instead of showing a meaningless residual.
+Tap **＋ Add Calibration Point** whenever you are standing somewhere you can identify on the
+map; the screen lets you pan/zoom/rotate the image and tap that spot. Each confirmed tap adds
+one point (`1 pt — add one more` → the dot appears with the second). A track recorded *before*
+calibration is simply drawn on the map as soon as the second point exists - nothing is lost.
 
-The map image can be panned, zoomed, and rotated during calibration to make precise tapping easier.
+Two points use a similarity fit (rotation + scale) computed in a local metric frame: the pixel
+delta and the lat/lon delta are both converted to metres around the midpoint latitude
+(`k = cos(lat0)` on the longitude axis) before the rotation and scale are solved, so the result
+is as correct at 60 degrees north as it is on the equator. Three or more points switch to a
+full affine least-squares fit.
+
+The map screen tells you a 2-point fit can only be as good as the two taps ("2-point fit — add
+a 3rd point for accuracy"); with three or more points the **Remove Point** dialog lists each
+point's own error (marked `HIGH` above 20 m and `!` above 5 m), and the map screen shows the
+overall RMS residual in metres. If the taps are (nearly) collinear the affine system is
+singular: the app falls back to the 2-point similarity fit over the first two points and says
+so ("collinear points — add a point off the line") instead of showing a meaningless residual.
+
+The map image can be panned, zoomed, and rotated during calibration to make precise tapping
+easier.
 
 ### 3. Navigate
 
-Once calibrated, open the session to enter the map view. Your **live GPS position** appears as a dot that is coloured by fix accuracy. Until the first accuracy figure arrives it is drawn in the neutral blue `#2979FF`:
+Open the session to enter the map view. Once calibrated, your **live GPS position** appears as a dot that is coloured by fix accuracy. Until the first accuracy figure arrives it is drawn in the neutral blue `#2979FF`:
 
 | Colour | Accuracy |
 |--------|----------|
@@ -40,7 +63,14 @@ Tap **Walk Mode** to lock the map so it always faces the direction of travel —
 
 #### Track recording
 
-Tap **Record Track** to start recording your path. Recording continues even when the screen is off (via a foreground service). Tap **Stop Recording** to save the track; it is drawn on the map in all future sessions.
+Tap **Record Track** to start recording your path - this works in an uncalibrated session too.
+Recording continues even when the screen is off (via a foreground service). Tap **Stop
+Recording** to save the track; it is drawn on the map in all future sessions.
+
+A track with fewer than two points is discarded rather than saved (`Too few points — nothing
+was saved.`), and the recorded points of a running track are written to the session file as
+soon as the first point arrives and then every 20 points (≈ half a minute), so a process kill
+or a flat battery cannot silently take the whole recording with it.
 
 #### Navigation target
 
@@ -59,7 +89,33 @@ Android/data/com.example.mapapp/files/sessions/<id>.json        session: calibra
 Android/data/com.example.mapapp/files/sessions/maps/<id>.<ext>  map image copy (.jpg/.png/.webp/.gif, or .pdf)
 ```
 
-The photo, gallery pick or PDF is copied into `sessions/maps/` when the session is created (`SessionRepository.copyPhotoIntoStorage()` keeps the source extension), so the session keeps working after the original is deleted or the gallery entry is removed; deleting a session deletes both files. Writes are atomic (temp file, `fsync`, rename), and a running recording is written back roughly every 20 stored GPS points, so a process kill or a flat battery costs at most about half a minute of track.
+The photo, gallery pick or PDF is copied into `sessions/maps/` when the session is created (`SessionRepository.copyPhotoIntoStorage()` keeps the source extension), so the session keeps working after the original is deleted or the gallery entry is removed; deleting a session deletes both files. Writes are atomic (temp file, `fsync`, rename), and a running recording is written back from its first point on and then roughly every 20 stored GPS points, so a process kill or a flat battery costs at most about half a minute of track.
+
+### Diagnostics log
+
+The app keeps an **on-device log** so a walk can be analysed afterwards without adb attached.
+
+| | |
+|-|-|
+| Location | `Android/data/com.example.mapapp/files/logs/diag-YYYY-MM-DD.log` (falls back to `files/logs/` if external storage is unavailable) |
+| Format | one record per line, TAB-separated: `<iso timestamp>\t<level>\t<tag>\t<message>[\t<stack>]` |
+| Retention | daily files, the last 7 days kept; a file rotates to `diag-…log.1` at 512 KiB |
+| Content | app start (build stamp, device model, SDK), session create/open/delete, calibration point added/removed, recording start/stop **with fix statistics** (accepted / rejected for accuracy / rejected for speed, mean/min/max accuracy, duration), every swallowed exception (session parse failure, PDF render failure, image decode failure, session write failure, import copy failure), permission denials and uncaught crashes |
+
+No record is written per GPS fix: the per-fix view of the filter is summarised once when a
+recording stops, so the file stays small and logging costs nothing per fix.
+
+Logs are **not** uploaded anywhere. In the app, tap the build stamp on the main screen →
+**App Build → 📋 Diagnostics** to see how many files there are and to **Share…**, **Save to
+Downloads…** (SAF, no storage permission) or **Clear logs**. From a computer:
+
+```sh
+adb shell ls /sdcard/Android/data/com.example.mapapp/files/logs/
+adb pull /sdcard/Android/data/com.example.mapapp/files/logs/ ./mapapp-logs/
+```
+
+Android 11+ may deny the shell user access to `Android/data`, in which case the in-app
+**Save to Downloads…** is the reliable route.
 
 ---
 

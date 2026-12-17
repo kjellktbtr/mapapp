@@ -29,6 +29,10 @@ import kotlin.math.*
  *   isRecording()     — lets the Activity tell "just started" from "re-bound to a live
  *                       recording" (a re-bind must NOT call beginRecording(): it clears data)
  *
+ * The session being recorded is carried in the service's start Intent and mirrored process-wide
+ * in [activeSessionId], which is how a NEWLY created activity (a notification tap, reopening the
+ * map from the main screen) discovers that a recording is already running.
+ *
  * Logging policy: a GPS fix arrives every ~0.75-1.5 s, so anything logged per fix is spam in
  * `adb logcat` and costs battery (string building + logd round trip even when the buffer is
  * filtered). Per-fix logging is therefore either deleted or gated behind
@@ -36,6 +40,9 @@ import kotlin.math.*
  * for a debugging session with `adb shell setprop log.tag.TrackRecSvc DEBUG`. Genuine problems
  * stay at [Log.w]/[Log.e] and are always logged. `BuildConfig` is deliberately not used: the
  * build-features block for it is off in this project.
+ *
+ * The persistent diagnostics log ([Diag]) follows the same rule: events only (start/stop with
+ * the [RecordingStats] summary of accepted/rejected fixes), never one record per fix.
  */
 class TrackRecordingService : Service() {
 
@@ -45,17 +52,20 @@ class TrackRecordingService : Service() {
         private const val CHANNEL_ID      = "track_recording"
         private const val NOTIFICATION_ID = 1001
 
-        // Relaxed thresholds for better indoor/weak signal recording
-        const val MAX_ACCURACY_M  = 100f  // Accept fixes up to 100m accurate
-        const val MAX_SPEED_MS    = 10.0  // Allow speeds up to 10 m/s (~36 km/h)
-
         /**
-         * How many stored points between two [onTrackProgress] callbacks.
+         * The session id this process's recording service is recording for, or null.
          *
-         * 20 points is ~30-60 s of walking, so a killed process (or a flat battery) costs at
-         * most half a minute of track, while the session file is rewritten only ~twice a
-         * minute instead of on every fix.
+         * Process-wide on purpose: [MapViewActivity] is destroyed and recreated (notification
+         * tap, reopening from the main screen, process restore), and the fresh instance's
+         * `isRecording` is false. Reading this tells it a recording is already running so it
+         * re-binds instead of starting a new one — which would call `beginRecording()` and
+         * clear the in-progress track.
          */
+        @Volatile
+        var activeSessionId: String? = null
+            private set
+
+        /** How many stored points between two [onTrackProgress] callbacks. */
         const val PROGRESS_EVERY_POINTS = 20
 
         /** True when per-fix debug logging has been enabled for this tag (off by default). */
@@ -75,6 +85,8 @@ class TrackRecordingService : Service() {
     private var recordingGate = false
     private val trackPoints = mutableListOf<TrackPoint>()
     private var lastAccepted: Location? = null
+    private var sessionId: String? = null
+    private val stats = RecordingStats()
 
     var latestBearing: Float = Float.NaN
         private set
@@ -117,39 +129,34 @@ class TrackRecordingService : Service() {
                 loc.latitude, loc.longitude, latestBearing, latestSpeed, loc.accuracy)
 
             // Quality filter: accuracy, plus the implied speed against the last good fix.
-            val accepted = shouldAccept(loc)
-            if (accepted) lastAccepted = loc      // ← MUST be assigned, or MAX_SPEED_MS never works
+            val prev = lastAccepted
+            val dtSeconds = if (prev != null) (loc.time - prev.time) / 1000.0 else 0.0
+            val distance  = if (prev != null) prev.distanceTo(loc).toDouble() else 0.0
+            val verdict = FixFilter.verdict(loc.accuracy, dtSeconds, distance, prev != null)
+            if (verdict == FixVerdict.ACCEPT) lastAccepted = loc   // ← MUST be assigned, or MAX_SPEED_MS never works
+
+            if (recordingGate) {
+                // Counts only — summarised once at stopRecording, never written per fix.
+                stats.note(verdict, loc.accuracy, loc.time)
+            }
 
             // Only store a track point if the user has explicitly started recording
-            // AND the fix passed the quality filter
+            // AND the fix passed the quality filter.
             // The fix time goes into the TrackPoint, so JSON timestamps are the real GPS times
             // (the "ts" key already exists and is optional on load → old sessions still parse).
-            if (recordingGate && accepted) {
+            if (recordingGate && verdict == FixVerdict.ACCEPT) {
                 trackPoints.add(TrackPoint(loc.latitude, loc.longitude, loc.time))
-                if (trackPoints.size % PROGRESS_EVERY_POINTS == 0) {
+                // Persist the FIRST point too: the old size%20 rule left the first 19 points
+                // unpersisted, so the first ~30 s were not crash-safe.
+                if (trackPoints.size == 1 || trackPoints.size % PROGRESS_EVERY_POINTS == 0) {
                     onTrackProgress?.invoke(trackPoints.toList())
                 }
             } else if (recordingGate && debug()) {
                 // Rejections are expected and frequent outdoors; not worth a warning per fix.
                 Log.d(TAG, "rejected acc=${loc.accuracy}m speed=${loc.speed} m/s " +
-                           "(max acc=${MAX_ACCURACY_M}, max speed=${MAX_SPEED_MS})")
+                           "(max acc=${FixFilter.MAX_ACCURACY_M}, max speed=${FixFilter.MAX_SPEED_MS})")
             }
         }
-    }
-
-    // ── Quality filter ────────────────────────────────────────────────────────
-
-    private fun shouldAccept(loc: Location): Boolean {
-        if (loc.accuracy > MAX_ACCURACY_M) return false
-        val prev = lastAccepted
-        if (prev != null) {
-            val dtSeconds = (loc.time - prev.time) / 1000.0
-            if (dtSeconds > 0) {
-                val impliedSpeed = prev.distanceTo(loc).toDouble() / dtSeconds
-                if (impliedSpeed > MAX_SPEED_MS) return false
-            }
-        }
-        return true
     }
 
     // ── Public API ────────────────────────────────────────────────────────────
@@ -163,6 +170,7 @@ class TrackRecordingService : Service() {
         trackPoints.clear()
         lastAccepted = null
         recordingGate = true
+        Diag.i(TAG, "recording started session=$sessionId")
     }
 
     /**
@@ -172,6 +180,9 @@ class TrackRecordingService : Service() {
     fun endRecording(): List<TrackPoint> {
         if (debug()) Log.d(TAG, "endRecording() → ${trackPoints.size} points")
         recordingGate = false
+        Diag.i(TAG, "recording stopped ${stats.summary(sessionId, trackPoints.size)}")
+        activeSessionId = null
+        sessionId = null
         return trackPoints.toList()
     }
 
@@ -192,19 +203,38 @@ class TrackRecordingService : Service() {
         super.onCreate()
         fusedClient = LocationServices.getFusedLocationProviderClient(this)
         createNotificationChannel()
+        Diag.i(TAG, "service created")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A START_STICKY restart after a process kill arrives with a null intent: the gate
+        // state and the recorded points lived in the dead process, so there is nothing to
+        // resume. Stop instead of showing "Recording GPS track" forever while recording
+        // nothing.
+        if (intent == null) {
+            Diag.w(TAG, "restarted with no intent — stopping")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val requested = intent.getStringExtra(MapViewActivity.EXTRA_SESSION_ID)
+        if (requested != null) {
+            sessionId = requested
+            activeSessionId = requested
+        }
+
         startForeground(NOTIFICATION_ID, buildNotification())
         startGps()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
         super.onDestroy()
-        fusedClient.removeLocationUpdates(locationCallback)
+        Diag.i(TAG, "service destroyed (session=$sessionId points=${trackPoints.size})")
+        try { fusedClient.removeLocationUpdates(locationCallback) } catch (_: Exception) {}
+        if (activeSessionId == sessionId) { activeSessionId = null }
     }
 
     // ── GPS ───────────────────────────────────────────────────────────────────
@@ -215,6 +245,7 @@ class TrackRecordingService : Service() {
                     PackageManager.PERMISSION_GRANTED
         if (!permissionGranted) {
             Log.e(TAG, "GPS permission denied, cannot start location updates")
+            Diag.e(TAG, "GPS permission denied, cannot start location updates")
             return
         }
         try {
@@ -224,8 +255,10 @@ class TrackRecordingService : Service() {
             if (debug()) Log.d(TAG, "GPS updates registered")
         } catch (e: SecurityException) {
             Log.e(TAG, "Failed to request GPS: ${e.message}")
+            Diag.e(TAG, "failed to request GPS", e)
         } catch (e: Exception) {
             Log.e(TAG, "GPS error: ${e.message}")
+            Diag.e(TAG, "GPS error", e)
         }
     }
 
@@ -240,10 +273,18 @@ class TrackRecordingService : Service() {
     }
 
     private fun buildNotification(): Notification {
+        // The intent MUST carry the session id: without it the opened activity calls finish()
+        // immediately (no EXTRA_SESSION_ID). And because PendingIntent equality ignores
+        // extras, FLAG_UPDATE_CURRENT is required for the extra to actually be delivered on
+        // updates of an existing PendingIntent.
+        val open = Intent(this, MapViewActivity::class.java).apply {
+            putExtra(MapViewActivity.EXTRA_SESSION_ID, sessionId)
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
         val pi = PendingIntent.getActivity(
             this, 0,
-            Intent(this, MapViewActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
+            open,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.notif_title))

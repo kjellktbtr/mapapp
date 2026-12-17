@@ -9,26 +9,31 @@ This is an Android app that georefences a photo of a paper map using GPS calibra
 ### Core Data Flow
 
 ```
-MainActivity ──→ CalibrationActivity ──→ MapViewActivity
-                              ↓
-                        MapOverlayView
-                              ↓
-                        TrackRecordingService
+MainActivity ── pick photo/gallery/PDF ──→ creates MapSession ──→ MapViewActivity
+                                                                       ↑ ↓
+                                                        CalibrationActivity (optional side trip)
+                                                                       ↓
+                                                               MapOverlayView
+                                                                       ↓
+                                                            TrackRecordingService
 ```
 
 ### Key Components
 
 | Component | Responsibility |
 |-----------|----------------|
-| **MainActivity** | Entry point, session picker, camera/gallery capture |
-| **CalibrationActivity** | Tap-to-calibrate with zoom/pan/rotate; builds the transform with 2-point metric-frame similarity or N-point least-squares fitting |
-| **MapViewActivity** | Main navigation screen, track recording toggle, walk mode, owns GPS updates |
-| **MapOverlayView** | Custom View drawing map, GPS dot, tracks; handles gestures (zoom, pan, rotate) |
-| **TrackRecordingService** | Foreground service for GPS when screen is off; recording gate prevents accumulation, 20-point progress callback persists a live track |
+| **MainActivity** | Entry point, **creates the session immediately** on photo/gallery/PDF pick (`createSessionAndOpen`), session picker, Build Info + **Diagnostics** dialog (share/save/clear log) |
+| **CalibrationActivity** | Adds **one** calibration point to an existing session: tap + zoom/pan/rotate; there is no wizard/step mode and no session creation here |
+| **MapViewActivity** | Main navigation screen, track recording toggle, walk mode, owns GPS updates; loads uncalibrated sessions too; adopts an already-running recording (`activeSessionId`) |
+| **MapOverlayView** | Custom View drawing map, GPS dot, tracks; nullable `GeoTransform` (no dot until calibrated); gestures (zoom, pan, rotate) |
+| **TrackRecordingService** | Foreground service for GPS when screen is off; recording gate prevents accumulation, progress callback persists a live track, `RecordingStats` summary logged on stop |
 | **GeoTransform** | Pixel ↔ GPS coordinate conversion; metric-frame similarity (2 pts) and affine least squares (3+ pts) |
 | **BitmapLoader** | Bounded (`inSampleSize`) and full decode of map images; keeps calibration pixels in the full-resolution frame |
 | **BuildInfo** | Reads the build stamp `generateBuildInfo` writes into the generated string resources |
-| **MapSession** | Session model (calibration points, waypoints, tracks, calibration pixel frame) + `SessionRepository` JSON persistence and photo copying |
+| **MapSession** | Session model (calibration points, waypoints, tracks, calibration pixel frame) + `SessionRepository` JSON persistence, photo copying, `buildTransformForOrNull`, `adoptCalibrationFrame` |
+| **Diag / DiagFormat / DiagFiles** | On-device diagnostics log: daily `logs/diag-YYYY-MM-DD.log`, TAB-separated records, rotation at 512 KiB, 7-day retention; `DiagFormat`/`DiagFiles` are plain-JVM |
+| **MapApp** | `Application`: `Diag.init(this)`, logs app start, installs an uncaught-crash handler that logs then delegates |
+| **FixFilter / FixVerdict / RecordingStats** | Pure-JVM quality filter (accuracy/speed thresholds) and per-recording counters summarised when a recording stops |
 
 ### Critical Design Patterns
 
@@ -62,11 +67,21 @@ The Activity calls:
 !service.isRecording() && service.getTrack().isEmpty()`). A re-bind - fold/unfold, returning from
 calibration - must never call `beginRecording()`, which would clear the recorded points.
 
-**Crash safety**: the service invokes `onTrackProgress(points)` every `PROGRESS_EVERY_POINTS`
-(20) stored points, i.e. roughly every 30-60 s of walking. `MapViewActivity` copies the snapshot
-into the live track *inside* the session, so every write path (progress, debounced waypoint save,
-final save) persists it; a killed process or flat battery therefore costs at most ~half a minute
-of track, not the whole recording.
+**Crash safety**: the service invokes `onTrackProgress(points)` on the **first** stored point and
+then every `PROGRESS_EVERY_POINTS` (20) points, i.e. roughly every 30-60 s of walking after that.
+`MapViewActivity` copies the snapshot into the live track *inside* the session, so every write
+path (progress, debounced waypoint save, final save) persists it; a killed process or flat
+battery therefore costs at most ~half a minute of track, not the whole recording, and the very
+first point is already on disk.
+
+**Process-wide handshake**: `TrackRecordingService.activeSessionId` (companion `@Volatile`)
+names the session being recorded. A freshly created `MapViewActivity` has `isRecording = false`
+(that flag only survives via `savedInstanceState`), so `adoptRunningRecording()` checks
+`activeSessionId == session.id` and sets `isRecording = true` *before* deciding whether to bind
+or start; otherwise pressing Record would call `beginRecording()` and clear the in-progress
+track. The service's start Intent carries `EXTRA_SESSION_ID`, and the notification's
+`PendingIntent` uses `FLAG_UPDATE_CURRENT` (extras are ignored in PendingIntent equality);
+`MapViewActivity` is `launchMode="singleTop"` and reloads the session in `onNewIntent`.
 
 **Exit prompt**: while recording, `exitWhileRecordingCallback` (an `OnBackPressedCallback`)
 intercepts back and offers **Stop & save** / **Keep recording**; it is enabled only while
@@ -76,6 +91,28 @@ way, and the notification re-opens the map.
 #### 3. Matrix State Persistence
 
 `MapOverlayView.getMatrixValues()` returns 9 floats representing the current transform. This is saved/restored to preserve zoom/pan/rotate across config changes.
+
+#### 4. Session-first creation and uncalibrated sessions
+
+A picked photo/gallery image/PDF becomes a `MapSession` immediately (`MainActivity.createSessionAndOpen`)
+with **zero calibration points** and `calibrationFrameWidth/Height = 0`; the map screen opens
+straight away. Calibration is an optional action reachable from **＋ Add Calibration Point**.
+
+- `MapSession.buildTransformForOrNull(...)` returns `null` when `!isCalibrated()` (fewer than
+  `GeoTransform.MIN_POINTS`); `GeoTransform`'s constructor `require`s 2 points, so the non-null
+  `buildTransformFor` must not be called for 0/1 points.
+- `MapOverlayView.setMap(bitmap, transform: GeoTransform?)` accepts null. `updateGpsPosition`
+  records lat/lon/accuracy first and returns before pixel conversion when the transform is null,
+  so `gpsBmpX/gpsBmpY` stay null and `drawGpsDot()` draws nothing — the documented "no position
+  yet" state. Tracks are stored in GPS coordinates and are drawn (via `drawTrack`) as soon as a
+  transform exists, i.e. after the second calibration point.
+- `MapSession.adoptCalibrationFrame(bitmapWidth, bitmapHeight)` keeps stored calibration pixels
+  and the displayed bitmap in one frame. Decision table: (1) bitmap <= 0 → no-op; (2) frame known
+  and different → rescale every point by `bitmap/frame`, record the new frame; (3) frame known
+  and equal → no-op; (4) frame unknown (0) and **no points** → record the frame (a brand-new
+  session); (5) frame unknown but points exist → leave alone (legacy session, 1:1 fallback).
+- `MapViewActivity.loadSession()` no longer `finish()`es on an uncalibrated session; the
+  top-right chip shows `not calibrated — tap ＋` (0 pts) / `1 pt — add one more`.
 
 ---
 
@@ -90,7 +127,7 @@ The project uses `gradlew` (Unix) and `gradlew.bat` (Windows) in the root.
 # Build debug APK
 ./gradlew assembleDebug
 
-# Run the JVM unit tests (GeoTransformTest, SamplingTest)
+# Run the JVM unit tests (GeoTransformTest, SamplingTest, DiagTest, FixFilterTest)
 ./gradlew test
 
 # Clean and rebuild
@@ -211,7 +248,14 @@ metres-per-pixel and must stay in screen pixels. Both `maxOf(dp(10f), strokePx)`
 | `BuildInfo.kt` | `short()`/`detail()` wrappers over the generated build-stamp strings |
 | `PdfReader.kt` | First PDF page -> Bitmap via `PdfRenderer` |
 | `app/src/test/java/com/example/mapapp/GeoTransformTest.kt` | JVM tests for the fits: exact 2-point at the equator, the off-axis lat-60 case, affine, collinear/coincident degeneracy |
-| `app/src/test/java/com/example/mapapp/SamplingTest.kt` | JVM tests for `inSampleSizeFor` and `MapSession.buildTransformFor` frame rescaling |
+| `app/src/test/java/com/example/mapapp/SamplingTest.kt` | JVM tests for `inSampleSizeFor`, `buildTransformFor` resampling, `buildTransformForOrNull`, `adoptCalibrationFrame` |
+| `Diag.kt` | On-device diagnostics log writer (Android-facing): mirrors to logcat, appends to `logs/diag-YYYY-MM-DD.log`, never throws |
+| `DiagFormat.kt` | Plain-JVM record formatting: one record per line `<iso>\t<level>\t<tag>\t<msg>[\t<stack>]`, `oneLine`, `stackOf`, `filesToPrune` |
+| `DiagFiles.kt` | Plain-JVM file append with rotation at `maxBytes` and `combinedText` concatenation |
+| `MapApp.kt` | `Application` subclass: `Diag.init`, app-start record, uncaught-exception handler |
+| `FixFilter.kt` | Pure-JVM fix filter (`FixVerdict`, `FixFilter.verdict`) and `RecordingStats` summary counters |
+| `app/src/test/java/com/example/mapapp/DiagTest.kt` | JVM tests for `DiagFormat` and `DiagFiles` (record layout, escaping, rotation, pruning) |
+| `app/src/test/java/com/example/mapapp/FixFilterTest.kt` | JVM tests for filter boundaries and the `RecordingStats.summary` field order |
 
 ---
 
@@ -281,6 +325,45 @@ The service's `locationListener` carries `loc.accuracy` as its 5th argument, and
 `updateGpsPosition(..., accuracy)` forwards it; `MapViewActivity`'s own GPS callback does the
 same, so the colour also updates when no recording is running.
 
+### Uncalibrated sessions (recording before calibration)
+
+Session-first flow: picking a map creates the session and opens `MapViewActivity` with zero
+calibration points. Recording works there — `TrackRecordingService` stores plain lat/lon
+(`TrackPoint`) and `MapOverlayView.onDraw` guards `transform != null` — so nothing is lost if
+calibration happens later; the track appears once two points exist.
+
+A session with 0 or 1 points has `transform == null`: the map renders, the coordinate/accuracy
+readout updates, but no dot is drawn. `GeoTransform`'s `require(points.size >= MIN_POINTS)`
+must never be reached in that state, which is why `buildTransformForOrNull` exists.
+
+### Diagnostics (`Diag`)
+
+- Files: `getExternalFilesDir(null)/logs/diag-YYYY-MM-DD.log` (fallback `filesDir/logs`),
+  one record per line, TAB-separated: `<iso timestamp>\t<level>\t<tag>\t<message>[\t<stack>]`.
+  Levels `I`/`W`/`E`. Rotation at `MAX_BYTES = 512 * 1024` to `<name>.1`; `KEEP_DAYS = 7`.
+- **No per-fix records**: the per-fix path is behind `Log.isLoggable(TAG, Log.DEBUG)` only; the
+  filter outcome is counted in `RecordingStats` and emitted **once** when a recording stops
+  (`Diag.i("TrackRecSvc", "recording stopped ${stats.summary(...)}")`).
+- `DiagFormat`/`DiagFiles` are plain JVM (no Android imports) so `DiagTest` runs without Robolectric.
+- `MapApp` (registered as `android:name=".MapApp"`) initialises `Diag` and logs the app start
+  (`BuildInfo.detail` + device model + SDK) and uncaught crashes.
+- Export from the app: main screen → build stamp → **App Build → 📋 Diagnostics** (Share…, Save
+  to Downloads… via SAF `CreateDocument`, Clear logs). FileProvider paths for the log dirs are in
+  `res/xml/file_paths.xml`.
+- Swallowed exceptions now log to `Diag.e`: `SessionRepository.parseSession` (was silently
+  dropping a corrupt session), `writeAtomically`, `PdfReader` (was `printStackTrace`).
+  Permission denials log to `Diag.w`.
+
+### Recording lifecycle
+
+- `TrackRecordingService.onStartCommand` returns `START_NOT_STICKY`; a null-intent sticky
+  restart logs and calls `stopSelf()` rather than showing a recording notification with no state.
+- `endRecording()` clears `activeSessionId`/`sessionId` and logs the stats summary.
+- `stopRecording()` toasts `map_track_saved` or `map_track_discarded` depending on whether the
+  track had >= 2 points.
+- `MapViewActivity.onPause` always calls `stopOwnGps()`; `onResume` restarts it when not recording.
+- Deleting the session being recorded is refused in `MainActivity.showMapOptions` (toast).
+
 ### Permission Requirements
 - `ACCESS_FINE_LOCATION` — Essential for GPS
 - `FOREGROUND_SERVICE_LOCATION` — Keep GPS alive when screen off
@@ -296,3 +379,4 @@ same, so the colour also updates when no recording is running.
   never merely referenced; `delete()` removes JSON and image together.
 - Writes go through `writeAtomically()` (temp file + `fd.sync()` + rename), so a crash cannot
   publish a truncated session that `loadAll()` would silently drop.
+- Diagnostics log: `getExternalFilesDir(null)/logs/diag-YYYY-MM-DD.log` (see Diagnostics above).

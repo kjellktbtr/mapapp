@@ -98,6 +98,67 @@ data class MapSession(
             buildTransform(fallbackScaleX, fallbackScaleY)
         }
     }
+
+    /**
+     * Like [buildTransformFor] but returns **null** when the session has fewer than
+     * [GeoTransform.MIN_POINTS] points.
+     *
+     * A session created before any calibration tap is a normal, first-class session: it
+     * records tracks immediately, and `GeoTransform`'s constructor `require(...)` must not be
+     * reached with 0 or 1 points (it throws). Callers use a null transform to mean "no position
+     * on the map yet" — the GPS dot is simply not drawn until the second point is added.
+     */
+    fun buildTransformForOrNull(
+        bitmapWidth: Int, bitmapHeight: Int,
+        fallbackScaleX: Float = 1f, fallbackScaleY: Float = 1f
+    ): GeoTransform? =
+        if (!isCalibrated()) null
+        else buildTransformFor(bitmapWidth, bitmapHeight, fallbackScaleX, fallbackScaleY)
+
+    /**
+     * Keeps the stored calibration pixels and the bitmap being shown in ONE pixel frame.
+     *
+     * Call before drawing or tapping on a bitmap of [bitmapWidth] x [bitmapHeight]. The
+     * decision table, in order:
+     *
+     *  1. degenerate bitmap size (<= 0)                     → nothing to do;
+     *  2. frame known and different from the bitmap          → rescale every stored point by
+     *     `bitmapWidth/frameWidth`, `bitmapHeight/frameHeight`, then record the new frame;
+     *  3. frame known and equal                              → nothing to do;
+     *  4. frame UNKNOWN (0/0) and no calibration points yet  → record the frame (a session
+     *     created session-first before any tap; this is what lets a PDF's first tap be in the
+     *     right frame without inventing a scale factor);
+     *  5. frame unknown but points EXIST                     → leave everything alone: a
+     *     legacy session written before the frame was recorded keeps its historical 1:1
+     *     fallback, and we must never rewrite its pixels from an unknown source frame.
+     */
+    fun adoptCalibrationFrame(bitmapWidth: Int, bitmapHeight: Int) {
+        if (bitmapWidth <= 0 || bitmapHeight <= 0) return
+        val fw = calibrationFrameWidth
+        val fh = calibrationFrameHeight
+        val frameKnown = fw > 0 && fh > 0
+        when {
+            frameKnown && (fw != bitmapWidth || fh != bitmapHeight) -> {
+                val sx = bitmapWidth.toFloat()  / fw
+                val sy = bitmapHeight.toFloat() / fh
+                if (sx != 1f || sy != 1f) {
+                    val rescaled = calibrationPoints.map {
+                        it.copy(pixelX = it.pixelX * sx, pixelY = it.pixelY * sy)
+                    }
+                    calibrationPoints.clear()
+                    calibrationPoints.addAll(rescaled)
+                }
+                calibrationFrameWidth  = bitmapWidth
+                calibrationFrameHeight = bitmapHeight
+            }
+            frameKnown -> Unit                     // same frame
+            calibrationPoints.isEmpty() -> {       // brand-new session: adopt this frame
+                calibrationFrameWidth  = bitmapWidth
+                calibrationFrameHeight = bitmapHeight
+            }
+            else -> Unit                           // legacy session with points: leave alone
+        }
+    }
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -209,6 +270,7 @@ object SessionRepository {
             }
         } catch (t: Throwable) {
             tmp.delete()               // never leave a half-written temp behind
+            Diag.e("Session", "write failed: ${target.name}", t)
             throw t
         }
     }
@@ -241,6 +303,7 @@ object SessionRepository {
     }
 
     fun delete(context: Context, id: String) {
+        Diag.i("Session", "deleted id=$id")
         File(sessionsDir(context), "$id.json").delete()
         // Photo can be any extension (.jpg, .png, …) — delete whichever file exists
         mapsDir(context)
@@ -292,7 +355,8 @@ object SessionRepository {
             calibrationFrameWidth  = json.optInt("calibFrameW", 0),
             calibrationFrameHeight = json.optInt("calibFrameH", 0)
         )
-    }.getOrNull()
+    }.onFailure { Diag.e("Session", "parse failed: ${file.name}", it) }
+     .getOrNull()
 
     /**
      * A new session id: `yyyyMMdd_HHmmss_NNNN` (4 random digits).

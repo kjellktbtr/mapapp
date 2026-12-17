@@ -240,8 +240,13 @@ class MapOverlayView @JvmOverloads constructor(
      *  - `!previous.isRecycled`: never touch an already dead bitmap.
      * Nothing else holds a reference: MapViewActivity only passes the bitmap here and keeps no
      * copy, so the view is the single owner.
+     *
+     * [transform] is **null** for a session that is not calibrated yet (fewer than two
+     * calibration points). That is a normal state: the map is drawn, tracks are drawn in GPS
+     * space, and only the GPS dot needs the transform — so it simply does not appear until the
+     * second point is added (see [updateGpsPosition]).
      */
-    fun setMap(bitmap: Bitmap, transform: GeoTransform) {
+    fun setMap(bitmap: Bitmap, transform: GeoTransform?) {
         val previous = mapBitmap
         mapBitmap = bitmap; geoTransform = transform
         if (previous != null && previous !== bitmap && !previous.isRecycled) {
@@ -273,8 +278,9 @@ class MapOverlayView @JvmOverloads constructor(
         accuracy: Float = Float.NaN
     ) {
         if (!accuracy.isNaN()) setGpsAccuracy(accuracy)
-        val (px, py) = (geoTransform ?: return).gpsToPixel(lat, lon)
-        gpsBmpX = px; gpsBmpY = py
+        // Record the position even when there is no transform yet: a session created
+        // session-first (zero calibration points) still navigates — the waypoint distance /
+        // ETA labels work from lat/lon alone, and only the dot needs a pixel position.
         gpsLat = lat; gpsLon = lon
         gpsSpeed = if (!speed.isNaN()) speed else null
         if (!bearing.isNaN()) {
@@ -282,6 +288,11 @@ class MapOverlayView @JvmOverloads constructor(
             smoothedBearingSin = lerp(smoothedBearingSin, sin(rad).toFloat(), bearingAlpha)
             smoothedBearingCos = lerp(smoothedBearingCos, cos(rad).toFloat(), bearingAlpha)
         }
+        // No transform => not calibrated yet: gpsBmpX/gpsBmpY stay null, so drawGpsDot()
+        // returns early and no dot is drawn. That is the intended "position unknown" state.
+        val t = geoTransform ?: return
+        val (px, py) = t.gpsToPixel(lat, lon)
+        gpsBmpX = px; gpsBmpY = py
         checkTargetProximity()
         if (walkMode) rebuildWalkMatrix() else invalidate()
     }

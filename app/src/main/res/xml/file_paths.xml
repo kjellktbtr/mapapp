@@ -3,7 +3,11 @@
     Tells FileProvider which folders it's allowed to share.
     "external-cache-path" = app's private cache folder on external storage.
     We save the camera photo here temporarily.
+    "external-files-path" / "files-path" = the diagnostics log directories
+    (externalFilesDir/logs and filesDir/logs), so Diagnostics -> Share can attach them.
 -->
 <paths>
     <external-cache-path name="my_images" path="." />
+    <external-files-path name="diag_logs" path="logs/" />
+    <files-path name="diag_logs_internal" path="logs/" />
 </paths>

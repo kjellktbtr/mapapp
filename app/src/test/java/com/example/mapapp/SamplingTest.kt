@@ -212,4 +212,116 @@ class SamplingTest {
         assertTrue("the naive frame must actually differ, otherwise the test proves nothing",
             kotlin.math.abs(badLat - wantLat) > 1e-6)
     }
+
+    // ── Uncalibrated sessions (session-first recording) ─────────────────────
+
+    /**
+     * A session created session-first has zero calibration points until the user taps the
+     * first spot. `GeoTransform`'s constructor requires >= 2 points (`require`), so the
+     * nullable accessor is the one the map screen uses: null for 0 or 1 points, the same
+     * transform as [MapSession.buildTransformFor] from 2 points on.
+     */
+    @Test
+    fun buildTransformForOrNullIsNullBelowTwoPoints() {
+        val zero = MapSession(
+            id = "z", name = "z", photoPath = "/tmp/none.jpg",
+            calibrationPoints = mutableListOf()
+        )
+        assertTrue(zero.buildTransformForOrNull(1080, 1920) == null)
+
+        val one = MapSession(
+            id = "o", name = "o", photoPath = "/tmp/none.jpg",
+            calibrationPoints = mutableListOf(CalibrationPoint(10f, 20f, 60.0, 10.0))
+        )
+        assertTrue(one.buildTransformForOrNull(1080, 1920) == null)
+    }
+
+    @Test
+    fun buildTransformForOrNullMatchesBuildTransformForAtTwoPoints() {
+        val two = MapSession(
+            id = "t", name = "t", photoPath = "/tmp/none.jpg",
+            calibrationPoints = mutableListOf(
+                CalibrationPoint(0f, 0f, 60.0, 10.0),
+                CalibrationPoint(1000f, 0f, 60.0, 10.01)
+            ),
+            calibrationFrameWidth = 4000, calibrationFrameHeight = 3000
+        )
+        val a = two.buildTransformFor(2000, 1500)!!
+        val b = two.buildTransformForOrNull(2000, 1500)!!
+        val (latA, lonA) = a.pixelToGps(500f, 250f)
+        val (latB, lonB) = b.pixelToGps(500f, 250f)
+        assertEquals(latA, latB, 1e-12)
+        assertEquals(lonA, lonB, 1e-12)
+    }
+
+    // ── adoptCalibrationFrame (the five-row decision table) ─────────────────
+
+    @Test
+    fun adoptCalibrationFrameRecordsFrameForFreshSessionWithoutPoints() {
+        // Row 4: brand-new session (frame 0/0, no points) adopts the bitmap's frame.
+        val fresh = MapSession(
+            id = "f", name = "f", photoPath = "/tmp/none.pdf", isPdf = true,
+            calibrationPoints = mutableListOf()
+        )
+        assertEquals(0, fresh.calibrationFrameWidth)
+        fresh.adoptCalibrationFrame(1080, 1512)
+        assertEquals(1080, fresh.calibrationFrameWidth)
+        assertEquals(1512, fresh.calibrationFrameHeight)
+        assertTrue(fresh.calibrationPoints.isEmpty())
+    }
+
+    @Test
+    fun adoptCalibrationFrameLeavesLegacySessionWithPointsUntouched() {
+        // Row 5: frame unknown but points exist — legacy session keeps the 1:1 fallback.
+        val pts = mutableListOf(CalibrationPoint(123f, 456f, 60.0, 10.0))
+        val legacy = MapSession(
+            id = "l", name = "l", photoPath = "/tmp/none.jpg",
+            calibrationPoints = pts
+        )
+        legacy.adoptCalibrationFrame(2000, 1500)
+        assertEquals(0, legacy.calibrationFrameWidth)
+        assertEquals(0, legacy.calibrationFrameHeight)
+        assertEquals(123f, legacy.calibrationPoints[0].pixelX, 0f)
+        assertEquals(456f, legacy.calibrationPoints[0].pixelY, 0f)
+    }
+
+    @Test
+    fun adoptCalibrationFrameRescalesPointsWhenBitmapSizeChanges() {
+        // Row 2: known frame 1000x1000 -> bitmap 500x500 halves the stored coordinates.
+        val s = MapSession(
+            id = "r", name = "r", photoPath = "/tmp/none.jpg",
+            calibrationPoints = mutableListOf(
+                CalibrationPoint(200f, 400f, 60.0, 10.0),
+                CalibrationPoint(800f, 1000f, 60.01, 10.0)
+            ),
+            calibrationFrameWidth = 1000, calibrationFrameHeight = 1000
+        )
+        s.adoptCalibrationFrame(500, 500)
+        assertEquals(500, s.calibrationFrameWidth)
+        assertEquals(500, s.calibrationFrameHeight)
+        assertEquals(100f, s.calibrationPoints[0].pixelX, 1e-3f)
+        assertEquals(200f, s.calibrationPoints[0].pixelY, 1e-3f)
+        assertEquals(400f, s.calibrationPoints[1].pixelX, 1e-3f)
+        assertEquals(500f, s.calibrationPoints[1].pixelY, 1e-3f)
+    }
+
+    @Test
+    fun adoptCalibrationFrameIsNoOpWhenSizesMatchOrBitmapDegenerate() {
+        // Row 3 (equal sizes) and row 1 (<= 0 bitmap).
+        val s = MapSession(
+            id = "e", name = "e", photoPath = "/tmp/none.jpg",
+            calibrationPoints = mutableListOf(CalibrationPoint(100f, 200f, 60.0, 10.0)),
+            calibrationFrameWidth = 1000, calibrationFrameHeight = 1000
+        )
+        s.adoptCalibrationFrame(1000, 1000)
+        assertEquals(100f, s.calibrationPoints[0].pixelX, 0f)
+        assertEquals(1000, s.calibrationFrameWidth)
+
+        s.adoptCalibrationFrame(0, 0)
+        assertEquals(1000, s.calibrationFrameWidth)
+        assertEquals(100f, s.calibrationPoints[0].pixelX, 0f)
+
+        s.adoptCalibrationFrame(-5, 300)
+        assertEquals(100f, s.calibrationPoints[0].pixelX, 0f)
+    }
 }

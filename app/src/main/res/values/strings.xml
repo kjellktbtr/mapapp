@@ -6,7 +6,6 @@
     <string name="accuracy_format">±%1$.0f m</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_ok">OK</string>
-    <string name="action_save">Save</string>
 
     <!-- ── MainActivity ───────────────────────────────────────────────────── -->
     <string name="main_title">📍 Physical Map GPS</string>
@@ -26,6 +25,20 @@
     <string name="main_map_option_delete">🗑️  Delete</string>
     <string name="main_deleted">Deleted: %1$s</string>
     <string name="main_build_info_title">App Build</string>
+    <string name="main_import_failed">Could not read the image</string>
+    <string name="main_delete_while_recording">Stop the recording on the map first.</string>
+    <string name="main_diag_button">📋 Diagnostics</string>
+    <string name="diag_summary">%1$d log files · %2$d kB</string>
+    <string name="diag_action_share">Share…</string>
+    <string name="diag_action_save">Save to Downloads…</string>
+    <string name="diag_action_clear">Clear logs</string>
+    <string name="diag_share_title">Share diagnostics log</string>
+    <string name="diag_saved">Diagnostics log saved.</string>
+    <string name="diag_save_failed">Could not save the log.</string>
+    <string name="diag_share_failed">No app can receive the log.</string>
+    <string name="diag_cleared">Diagnostics log cleared.</string>
+    <string name="diag_clear_confirm_title">Clear diagnostics log?</string>
+    <string name="diag_clear_confirm_message">All log files on this device will be deleted.</string>
     <string name="main_rename_title">Rename Map</string>
     <string name="main_rename_action">Rename</string>
     <string name="main_renamed">Renamed to \"%1$s\"</string>
@@ -40,14 +53,11 @@
     <string name="calibration_btn_remove">✕ Remove Point</string>
     <string name="calibration_btn_confirm">✓  Confirm This Point</string>
     <string name="calibration_gps_status">GPS  %1$.6f,  %2$.6f</string>
-    <string name="calibration_step1">STEP 1 of 2\n\nStand where you can identify the spot on the map.\nPinch to zoom in for precision, tap the spot and confirm.</string>
-    <string name="calibration_step2">STEP 2 of 2\n\nGo to a DIFFERENT identifiable spot (farther away = more accurate).\nZoom in, tap and confirm.</string>
-    <string name="calibration_step3">ADD POINT  (%1$d saved%2$s)\n\nStand at a recognizable spot. The blue dot shows the estimated position.\nZoom in, tap precisely and confirm.</string>
+    <string name="calibration_add_point">ADD POINT  (%1$d saved%2$s)\n\nStand at a recognizable spot. The blue dot shows the estimated position.\nZoom in, tap precisely and confirm.</string>
     <string name="calibration_fit_hint_2pt">\u0020· 2-point fit — add a 3rd point for accuracy</string>
     <string name="calibration_toast_tap_first">Tap the map first</string>
     <string name="calibration_toast_waiting_gps">Waiting for GPS…</string>
     <string name="calibration_toast_point_saved">Point %1$d saved!</string>
-    <string name="calibration_toast_first_point_saved">Point 1 saved! Go to a new spot.</string>
     <string name="calibration_toast_points_too_close">The points are too close together — choose spots farther apart.</string>
     <string name="calibration_session_not_found">Session not found</string>
     <string name="calibration_invalid_pdf">Invalid PDF file</string>
@@ -62,8 +72,6 @@
     <string name="calibration_residual">\u0020\u0020error: %1$.1f m%2$s</string>
     <string name="calibration_residual_flag_high">\u0020\u0020⚠ HIGH</string>
     <string name="calibration_residual_flag_warn">\u0020\u0020!</string>
-    <string name="calibration_name_dialog_title">Name this map</string>
-    <string name="calibration_name_dialog_message">You can change it later from the main screen.</string>
     <string name="map_default_name">Map %1$s</string>
 
     <!-- ── MapViewActivity (layouts + code) ───────────────────────────────── -->
@@ -76,14 +84,17 @@
     <string name="map_btn_add_point">＋  Add Calibration Point</string>
     <string name="map_coords">%1$.6f°N   %2$.6f°E</string>
     <string name="map_calib_2pt">%1$d pts · 2-point fit — add a 3rd point for accuracy</string>
+    <string name="map_calib_none">not calibrated — tap ＋</string>
+    <string name="map_calib_1pt">1 pt — add one more</string>
     <string name="map_calib_collinear">%1$d pts · collinear points — add a point off the line</string>
     <string name="map_calib_rms">%1$d pts · ±%2$.1f m</string>
     <string name="map_title">%1$s · %2$s</string>
     <string name="map_session_not_found">Map session not found</string>
     <string name="map_image_not_found">Map image not found</string>
-    <string name="map_need_calibration">Add at least 2 calibration points first.</string>
+    <string name="map_need_calibration">Not calibrated — tap ＋ Add Calibration Point to place your position on the map.</string>
     <string name="map_recording_started">Recording — continues when screen is off.</string>
     <string name="map_track_saved">Track saved (%1$d points).</string>
+    <string name="map_track_discarded">Too few points — nothing was saved.</string>
     <string name="map_location_error">Location error: %1$s</string>
     <string name="map_exit_title">Recording is running</string>
     <string name="map_exit_message">Leave the map now? The track keeps recording in the background until you stop it from the notification or reopen the map.</string>

@@ -4,7 +4,6 @@
     <string name="accuracy_format">±%1$.0f m</string>
     <string name="action_cancel">Avbryt</string>
     <string name="action_ok">OK</string>
-    <string name="action_save">Lagre</string>
 
     <!-- ── MainActivity ───────────────────────────────────────────────────── -->
     <string name="main_title">📍 Fysisk kart GPS</string>
@@ -24,6 +23,20 @@
     <string name="main_map_option_delete">🗑️  Slett</string>
     <string name="main_deleted">Slettet: %1$s</string>
     <string name="main_build_info_title">Appversjon</string>
+    <string name="main_import_failed">Kunne ikke lese bildet</string>
+    <string name="main_delete_while_recording">Stopp opptaket på kartet først.</string>
+    <string name="main_diag_button">📋 Diagnostikk</string>
+    <string name="diag_summary">%1$d loggfiler · %2$d kB</string>
+    <string name="diag_action_share">Del…</string>
+    <string name="diag_action_save">Lagre til Nedlastinger…</string>
+    <string name="diag_action_clear">Slett loggene</string>
+    <string name="diag_share_title">Del diagnostikklogg</string>
+    <string name="diag_saved">Diagnostikkloggen ble lagret.</string>
+    <string name="diag_save_failed">Kunne ikke lagre loggen.</string>
+    <string name="diag_share_failed">Ingen app kan ta imot loggen.</string>
+    <string name="diag_cleared">Diagnostikkloggen ble slettet.</string>
+    <string name="diag_clear_confirm_title">Slette diagnostikkloggen?</string>
+    <string name="diag_clear_confirm_message">Alle loggfiler på denne enheten slettes.</string>
     <string name="main_rename_title">Gi kartet nytt navn</string>
     <string name="main_rename_action">Lagre</string>
     <string name="main_renamed">Nytt navn: \"%1$s\"</string>
@@ -38,14 +51,11 @@
     <string name="calibration_btn_remove">✕ Fjern punkt</string>
     <string name="calibration_btn_confirm">✓  Bekreft dette punktet</string>
     <string name="calibration_gps_status">GPS  %1$.6f,  %2$.6f</string>
-    <string name="calibration_step1">STEG 1 av 2\n\nStå på et sted du kan identifisere på kartet.\nKlyp for å zoome inn for presisjon, trykk på stedet og bekreft.</string>
-    <string name="calibration_step2">STEG 2 av 2\n\nGå til et ANNET identifiserbart sted (lengre unna = mer nøyaktig).\nZoom inn, trykk og bekreft.</string>
-    <string name="calibration_step3">LEGG TIL PUNKT  (%1$d lagret%2$s)\n\nStå på et gjenkjennelig sted. Den blå prikken viser estimert posisjon.\nZoom inn, trykk nøyaktig og bekreft.</string>
+    <string name="calibration_add_point">LEGG TIL PUNKT  (%1$d lagret%2$s)\n\nStå på et gjenkjennelig sted. Den blå prikken viser estimert posisjon.\nZoom inn, trykk nøyaktig og bekreft.</string>
     <string name="calibration_fit_hint_2pt">\u0020· 2-punkts tilpasning — legg til et 3. punkt for nøyaktighet</string>
     <string name="calibration_toast_tap_first">Trykk på kartet først</string>
     <string name="calibration_toast_waiting_gps">Venter på GPS…</string>
     <string name="calibration_toast_point_saved">Punkt %1$d lagret!</string>
-    <string name="calibration_toast_first_point_saved">Punkt 1 lagret! Gå til et nytt sted.</string>
     <string name="calibration_toast_points_too_close">Punktene er for nærme hverandre — velg steder lengre fra hverandre.</string>
     <string name="calibration_session_not_found">Fant ikke økten</string>
     <string name="calibration_invalid_pdf">Ugyldig PDF-fil</string>
@@ -60,8 +70,6 @@
     <string name="calibration_residual">\u0020\u0020feil: %1$.1f m%2$s</string>
     <string name="calibration_residual_flag_high">\u0020\u0020⚠ HØY</string>
     <string name="calibration_residual_flag_warn">\u0020\u0020!</string>
-    <string name="calibration_name_dialog_title">Gi kartet et navn</string>
-    <string name="calibration_name_dialog_message">Du kan endre det fra hovedskjermen.</string>
     <string name="map_default_name">Kart %1$s</string>
 
     <!-- ── MapViewActivity ────────────────────────────────────────────────── -->
@@ -74,14 +82,17 @@
     <string name="map_btn_add_point">＋  Legg til kalibreringspunkt</string>
     <string name="map_coords">%1$.6f°N   %2$.6f°Ø</string>
     <string name="map_calib_2pt">%1$d punkter · 2-punkts tilpasning — legg til et 3. punkt for nøyaktighet</string>
+    <string name="map_calib_none">ikke kalibrert — trykk ＋</string>
+    <string name="map_calib_1pt">1 punkt — legg til ett til</string>
     <string name="map_calib_collinear">%1$d punkter · kollineære punkter — legg til et punkt utenfor linjen</string>
     <string name="map_calib_rms">%1$d punkter · ±%2$.1f m</string>
     <string name="map_title">%1$s · %2$s</string>
     <string name="map_session_not_found">Fant ikke kartøkten</string>
     <string name="map_image_not_found">Fant ikke kartbildet</string>
-    <string name="map_need_calibration">Legg til minst 2 kalibreringspunkter først.</string>
+    <string name="map_need_calibration">Ikke kalibrert — trykk ＋ Legg til kalibreringspunkt for å plassere posisjonen på kartet.</string>
     <string name="map_recording_started">Spiller inn — fortsetter når skjermen er av.</string>
     <string name="map_track_saved">Spor lagret (%1$d punkter).</string>
+    <string name="map_track_discarded">For få punkter — ingenting ble lagret.</string>
     <string name="map_location_error">Stedsfeil: %1$s</string>
     <string name="map_exit_title">Opptak pågår</string>
     <string name="map_exit_message">Forlate kartet nå? Sporet fortsetter å spille inn i bakgrunnen til du stopper det fra varselen eller åpner kartet igjen.</string>

@@ -2,9 +2,11 @@ package com.example.mapapp
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.pdf.PdfDocument
+import android.graphics.Matrix
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
 import java.io.File
+import java.io.IOException
 
 /**
  * PDF reader utility that extracts the first page as a Bitmap.
@@ -25,11 +27,14 @@ object PdfReader {
     ): Bitmap? {
         val safeWidth = maxWidth.coerceAtLeast(1)
         val safeHeight = maxHeight.coerceAtLeast(1)
+
+        var fd: ParcelFileDescriptor? = null
+        var renderer: PdfRenderer? = null
+        var page: PdfRenderer.Page? = null
         return try {
-            // Use PdfRenderer for direct PDF rendering
-            val fd = android.os.ParcelFileDescriptor.open(pdfFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
-            val pdfRenderer = android.graphics.pdf.PdfRenderer(fd)
-            val page = pdfRenderer.openPage(0)
+            fd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            renderer = PdfRenderer(fd)
+            page = renderer.openPage(0)
 
             // Calculate scale based on both constraints
             val scaleWidth = safeWidth.toFloat() / page.width
@@ -46,19 +51,20 @@ object PdfReader {
             canvas.drawColor(android.graphics.Color.WHITE)
 
             // Render the page onto the bitmap with scaling
-            val matrix = android.graphics.Matrix()
+            val matrix = Matrix()
             matrix.postScale(scale, scale)
-            page.render(bitmap, null, matrix, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-
-            // Clean up resources
-            page.close()
-            pdfRenderer.close()
-            fd.close()
+            page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
 
             bitmap
         } catch (e: Exception) {
-            e.printStackTrace()
+            Diag.e("Pdf", "render failed: ${pdfFile.name}", e)
             null
+        } finally {
+            // Close in reverse order of opening; each close is guarded so a throw from one
+            // never leaks the others (the old code closed only on the success path).
+            try { page?.close() } catch (_: Throwable) {}
+            try { renderer?.close() } catch (_: Throwable) {}
+            try { fd?.close() } catch (_: Throwable) {}
         }
     }
 }

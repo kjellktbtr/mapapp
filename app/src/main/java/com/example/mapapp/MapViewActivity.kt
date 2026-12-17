@@ -177,8 +177,23 @@ class MapViewActivity : AppCompatActivity() {
                 tvCoords.text = getString(R.string.map_coords, lat, lon)
                 mapView.setLiveTrack(service.getTrack())
             }
-            // Restore any already-recorded points (re-bind after config change)
-            mapView.setLiveTrack(service.getTrack())
+            // Restore any already-recorded points (re-bind after config change).
+            // When this activity was freshly created and adopted a recording that was already
+            // running, also re-attach `liveTrack` to the session element that holds the
+            // persisted copy, so completedTracks() stops drawing that partial copy as a
+            // finished track alongside the live one.
+            if (isRecording && liveTrack == null) {
+                val svcPoints = service.getTrack()
+                if (svcPoints.isNotEmpty()) {
+                    liveTrack = adoptLiveTrack(svcPoints)
+                    mapView.setSavedTracks(completedTracks())
+                    mapView.setLiveTrack(liveTrack ?: svcPoints)
+                } else {
+                    mapView.setLiveTrack(svcPoints)
+                }
+            } else {
+                mapView.setLiveTrack(service.getTrack())
+            }
         }
         override fun onServiceDisconnected(name: ComponentName?) {
             if (debug()) Log.d(TAG, "Service disconnected")
@@ -232,6 +247,11 @@ class MapViewActivity : AppCompatActivity() {
             finish(); return
         }
         if (!loadSession(sessionId)) return
+        // A freshly created activity does not know a recording is running (isRecording is
+        // only restored from savedInstanceState). Ask the service before deciding what the
+        // Record button means — otherwise pressing it would call beginRecording() and clear
+        // the track that is already being recorded.
+        adoptRunningRecording()
 
         btnAddPoint.setOnClickListener {
             startActivity(Intent(this, CalibrationActivity::class.java).apply {
@@ -250,8 +270,7 @@ class MapViewActivity : AppCompatActivity() {
 
         if (isRecording) {
             // Re-bind to the still-running service (don't start a new one)
-            val serviceIntent = Intent(this, TrackRecordingService::class.java)
-            bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
+            bindRecordingService()
         } else {
             startOwnGps()
         }
@@ -327,15 +346,37 @@ class MapViewActivity : AppCompatActivity() {
         super.onPause()
         // Don't lose a waypoint edit the user made in the last 500 ms before leaving.
         flushPendingSave()
-        if (isRecording) stopOwnGps()
+        // Always stop our own location updates while paused: onResume restarts them. (This used
+        // to run only `if (isRecording)`, but own GPS is only running when NOT recording, so it
+        // was never stopped and kept draining the battery in the background.)
+        stopOwnGps()
+    }
+
+    /**
+     * A notification tap arrives here when this activity is already on top and the manifest
+     * gives it `launchMode="singleTop"` — re-use the live instance instead of stacking a
+     * second one (two instances bound to the same service would fight over the service's
+     * single `locationListener`).
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val id = intent.getStringExtra(EXTRA_SESSION_ID) ?: return
+        if (loadSession(id)) {
+            adoptRunningRecording()
+            updateRecordButton()
+            updateBackCallback()
+        }
     }
 
     override fun onStart() {
         super.onStart()
+        // The service may be recording for this session even if this instance never knew it
+        // (notification tap, or the user re-opened the map from the main screen mid-recording).
+        adoptRunningRecording()
         // Rebind if we were recording and got unbound (e.g. app was backgrounded)
         if (isRecording && recordingService == null) {
-            val serviceIntent = Intent(this, TrackRecordingService::class.java)
-            bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
+            bindRecordingService()
         }
     }
 
@@ -377,14 +418,8 @@ class MapViewActivity : AppCompatActivity() {
         }
         session = loaded
 
-        if (!session.isCalibrated()) {
-            Toast.makeText(this, R.string.map_need_calibration, Toast.LENGTH_LONG).show()
-            startActivity(Intent(this, CalibrationActivity::class.java).apply {
-                putExtra(CalibrationActivity.EXTRA_SESSION_ID, session.id)
-            })
-            finish(); return false
-        }
-
+        // A session with fewer than two calibration points is a normal session now: it loads
+        // and records immediately, and the GPS dot appears once the second point is added.
         val photoFile = File(session.photoPath)
         val (targetW, targetH) = mapRenderTarget()
         // The transform must speak the pixel frame of the bitmap we are about to display:
@@ -417,13 +452,14 @@ class MapViewActivity : AppCompatActivity() {
         // photo, or the PDF page as rendered by CalibrationActivity) and this screen may show a
         // differently sized one. buildTransformFor rescales, and falls back to the decode ratio
         // for sessions saved before the frame was recorded.
-        val transform = session.buildTransformFor(
+        val transform = session.buildTransformForOrNull(
             bitmap.width, bitmap.height, pixelScaleX, pixelScaleY)
 
         // Preserve zoom/pan across onResume()/onConfigurationChanged(): the matrix is only
         // restored when we are reloading the SAME session and this is not the first load.
         // A different (or first) session still fits the map to the screen.
-        val restoreMatrix = if (hasLoadedOnce && loadedSessionId == id) {
+        val firstLoad = !hasLoadedOnce
+        val restoreMatrix = if (!firstLoad && loadedSessionId == id) {
             savedMatrix ?: mapView.getMatrixValues()
         } else null
 
@@ -458,13 +494,23 @@ class MapViewActivity : AppCompatActivity() {
 
         val n = session.calibrationPoints.size
         tvCalibInfo.text = when {
+            n == 0 -> getString(R.string.map_calib_none)
+            n == 1 -> getString(R.string.map_calib_1pt)
             // A 2-point fit passes through both points exactly, so the ± value would be a
             // meaningless 0.0 m — warn about the missing 3rd point instead.
             n == 2      -> getString(R.string.map_calib_2pt, n)
-            transform.degenerate -> getString(R.string.map_calib_collinear, n)
-            else        -> getString(R.string.map_calib_rms, n, transform.residualMeters)
+            transform?.degenerate == true -> getString(R.string.map_calib_collinear, n)
+            else        -> getString(R.string.map_calib_rms, n, transform?.residualMeters ?: 0.0)
         }
         title = getString(R.string.map_title, session.name, BuildInfo.short(this))
+        // One-shot hint on the first load of an uncalibrated session (every later reload of the
+        // same activity must not re-toast it on each onResume / fold).
+        if (n < 2 && firstLoad) {
+            Toast.makeText(this, R.string.map_need_calibration, Toast.LENGTH_LONG).show()
+        }
+        Diag.i(TAG, "session opened id=${session.id} pts=$n tracks=${session.tracks.size} " +
+            "waypoints=${session.waypoints.size} bitmap=${bitmap.width}x${bitmap.height} " +
+            "calibrated=${transform != null} degenerate=${transform?.degenerate}")
         return true
     }
 
@@ -569,6 +615,7 @@ class MapViewActivity : AppCompatActivity() {
                 SessionRepository.saveJson(ctx, id, json)
             } catch (e: Exception) {
                 Log.w(TAG, "Session save failed ($id)", e)
+                Diag.e(TAG, "session save failed ($id)", e)
             }
         }
     }
@@ -621,6 +668,40 @@ class MapViewActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Re-attach to a recording this session already has running (a notification tap, or the
+     * user re-opened the map from the main screen while recording).
+     *
+     * MUST NOT call beginRecording(): that clears the recorded points. The service's
+     * process-wide [TrackRecordingService.activeSessionId] is the handshake — a freshly
+     * created activity is handed a fresh `isRecording == false`, and without this the
+     * Record button would read "Record Track" and press its way into wiping the track.
+     */
+    private fun adoptRunningRecording() {
+        if (isRecording || !::session.isInitialized) return
+        if (TrackRecordingService.activeSessionId == session.id) {
+            isRecording = true
+            pendingStart = false
+            // Own GPS must not keep running alongside the service's location updates.
+            if (::fusedClient.isInitialized) stopOwnGps()
+            if (::btnRecord.isInitialized) updateRecordButton()
+            updateBackCallback()
+            Diag.i(TAG, "adopting the running recording for session ${session.id}")
+        }
+    }
+
+    /** Binds to the (possibly still running) recording service for this session. */
+    private fun bindRecordingService() {
+        if (!::session.isInitialized) return
+        val serviceIntent = Intent(this, TrackRecordingService::class.java)
+            .putExtra(EXTRA_SESSION_ID, session.id)
+        try {
+            bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
+        } catch (e: Exception) {
+            Diag.e(TAG, "bind to recording service failed", e)
+        }
+    }
+
     private fun doStartRecording() {
         if (debug()) Log.d(TAG, "doStartRecording (sdk=${Build.VERSION.SDK_INT})")
 
@@ -635,6 +716,7 @@ class MapViewActivity : AppCompatActivity() {
         pendingStart = true
 
         val serviceIntent = Intent(this, TrackRecordingService::class.java)
+            .putExtra(EXTRA_SESSION_ID, session.id)
         ContextCompat.startForegroundService(this, serviceIntent)
         bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
 
@@ -651,7 +733,8 @@ class MapViewActivity : AppCompatActivity() {
         updateBackCallback()
 
         val finishedTrack = recordingService?.endRecording() ?: emptyList()
-        if (finishedTrack.size >= 2) {
+        val keptTrack = finishedTrack.size >= 2
+        if (keptTrack) {
             // The final track REPLACES the in-progress copy that the progress saves put into
             // session.tracks — appending here would leave a duplicate of the same recording.
             completeLiveTrack(finishedTrack)
@@ -678,8 +761,11 @@ class MapViewActivity : AppCompatActivity() {
 
         startOwnGps()
         updateRecordButton()
-        Toast.makeText(this, getString(R.string.map_track_saved, finishedTrack.size),
-                       Toast.LENGTH_SHORT).show()
+        // Say what actually happened: a track with fewer than two points is thrown away, and
+        // "Track saved (0 points)" for that was a lie.
+        val msg = if (keptTrack) getString(R.string.map_track_saved, finishedTrack.size)
+                  else          getString(R.string.map_track_discarded)
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
     // ── In-progress track persistence ─────────────────────────────────────────
