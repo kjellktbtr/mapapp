@@ -181,8 +181,10 @@ class TrackRecordingService : Service() {
         if (debug()) Log.d(TAG, "endRecording() → ${trackPoints.size} points")
         recordingGate = false
         Diag.i(TAG, "recording stopped ${stats.summary(sessionId, trackPoints.size)}")
+        // `activeSessionId` goes now (a freshly created activity must not adopt a finished
+        // recording); `sessionId` stays until onDestroy() so the "service destroyed" record
+        // can name the session — it used to print (session=null).
         activeSessionId = null
-        sessionId = null
         return trackPoints.toList()
     }
 
@@ -235,6 +237,7 @@ class TrackRecordingService : Service() {
         Diag.i(TAG, "service destroyed (session=$sessionId points=${trackPoints.size})")
         try { fusedClient.removeLocationUpdates(locationCallback) } catch (_: Exception) {}
         if (activeSessionId == sessionId) { activeSessionId = null }
+        sessionId = null
     }
 
     // ── GPS ───────────────────────────────────────────────────────────────────
